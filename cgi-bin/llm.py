@@ -38,10 +38,13 @@ try:
 except Exception:  # noqa: BLE001
     websearch = None
 
+from status import read_version  # noqa: E402
+
 CONFIG_DIR = "/data/mypult"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "llm.json")
 CHATS_PATH = os.path.join(CONFIG_DIR, "chats.json")
-USER_AGENT = "midipult/0.6.94"
+_PULT_VERSION, _ = read_version()
+USER_AGENT = "midipult/" + (_PULT_VERSION or "0.0.0")
 
 LOCATION_LIMIT = 100
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
