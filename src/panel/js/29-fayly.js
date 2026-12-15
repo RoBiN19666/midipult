@@ -147,10 +147,14 @@
             del.title = 'Удалить';
             del.addEventListener('click', function (event) {
               event.stopPropagation();
-              if (!window.confirm('Удалить «' + item.name + '»?')) return;
-              cgi('files.py', { action: 'delete', path: item.path }, { timeout: 15000 })
-                .then(function () { toast('Удалено', 'ok'); filesLoad(filesCurrent); })
-                .catch(function (err) { toast('Файлы: ' + err.message, 'bad'); });
+              askConfirm('Удалить «' + item.name + '»?', { yes: 'Удалить' })
+                .then(function (ok) {
+                  if (!ok) return;
+                  return cgi('files.py', { action: 'delete', path: item.path },
+                    { timeout: 15000 })
+                    .then(function () { toast('Удалено', 'ok'); filesLoad(filesCurrent); })
+                    .catch(function (err) { toast('Файлы: ' + err.message, 'bad'); });
+                });
             });
             actions.appendChild(del);
           }
@@ -247,4 +251,3 @@
       .then(function () { filesCloseEditor(); filesLoad(filesCurrent); })
       .catch(function (err) { toast('Файлы: ' + err.message, 'bad'); });
   }
-

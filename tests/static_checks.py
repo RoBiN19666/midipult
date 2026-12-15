@@ -781,6 +781,7 @@ def test_voice_mic_mode():
 
 def test_home_pins():
     html = read(os.path.join(ROOT, "index.html"))
+    home_pins_py = read(os.path.join(ROOT, "cgi-bin", "home_pins.py"))
     check("главная: только 3D-модель закреплена постоянно",
           'homePinsDlg' in html and 'id="btnHomePins"' in html
           and "HOME_FIXED_CLASS = 'c-home-model'" in html
@@ -790,6 +791,10 @@ def test_home_pins():
               "function initHomePins", "function toggleHomePin",
               "function applyHomeVisibility", "function loadHomePinnedData",
               "function homeCardVisible")))
+    check("главная: закрепления сохраняются на станции",
+          "def load_pins" in home_pins_py and "def save_pins" in home_pins_py
+          and "home_pins.py" in html and "function loadHomePins" in html
+          and "function saveHomePinnedToStation" in html)
 
 
 def test_network_watch():
@@ -818,6 +823,13 @@ def test_update_controls():
           and "def auto_update_tick" in update_py
           and "auto_update" in update_py
           and "update_watch_loop" in daemon_py)
+
+
+def test_ui_confirmations():
+    html = read(os.path.join(ROOT, "index.html"))
+    check("файлы: удаление подтверждается диалогом панели",
+          "askConfirm('Удалить «" in html
+          and "window.confirm('Удалить «" not in html)
 
 
 def main():
@@ -852,6 +864,7 @@ def main():
         test_home_pins,
         test_network_watch,
         test_update_controls,
+        test_ui_confirmations,
         test_voice_mic_mode,
     ):
         try:

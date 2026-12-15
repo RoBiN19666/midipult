@@ -2,19 +2,77 @@
   var HOME_PINS_KEY = 'home-pins';
   var HOME_FIXED_CLASS = 'c-home-model';
   var HOME_DEFAULT_PINS = ['h-home-now'];
+  var homePinsSaveSeq = 0;
 
-  function homePinnedList() {
-    var saved = store.get(HOME_PINS_KEY, null);
-    if (!Array.isArray(saved)) saved = HOME_DEFAULT_PINS.slice();
+  function normalizeHomePins(items) {
     var out = [];
-    saved.forEach(function (id) {
-      if (typeof id === 'string' && id && out.indexOf(id) < 0) out.push(id);
+    if (!Array.isArray(items)) return out;
+    items.forEach(function (id) {
+      if (typeof id === 'string' && id && out.indexOf(id) < 0 &&
+          out.length < 64) {
+        out.push(id);
+      }
     });
     return out;
   }
 
+  function homePinnedList() {
+    var saved = store.get(HOME_PINS_KEY, null);
+    if (!Array.isArray(saved)) return HOME_DEFAULT_PINS.slice();
+    return normalizeHomePins(saved);
+  }
+
   function saveHomePinned(list) {
     store.set(HOME_PINS_KEY, list);
+  }
+
+  function applyHomePins() {
+    if (State.tab === 'home') {
+      applyHomeVisibility('home');
+      loadHomePinnedData();
+      if (typeof startBtCardPoll === 'function' &&
+          typeof stopBtCardPoll === 'function') {
+        if (homeCardVisible('h-bt')) startBtCardPoll();
+        else stopBtCardPoll();
+      }
+    } else {
+      updateHomePinButtons();
+    }
+  }
+
+  function saveHomePinnedToStation(list) {
+    var seq = ++homePinsSaveSeq;
+    return cgi('home_pins.py', { pins: list }, { timeout: 10000, silent: true })
+      .then(function (data) {
+        if (seq !== homePinsSaveSeq) return;
+        if (data && Array.isArray(data.pins)) {
+          store.set(HOME_PINS_KEY, normalizeHomePins(data.pins));
+        }
+      }).catch(function (err) {
+        if (seq !== homePinsSaveSeq) return;
+        toast('Главная: ' + err.message, 'bad');
+        loadHomePins();
+      });
+  }
+
+  function loadHomePins() {
+    var seq = homePinsSaveSeq;
+    return cgi('home_pins.py', {}, { timeout: 10000, silent: true })
+      .then(function (data) {
+        if (seq !== homePinsSaveSeq) return;
+        var pins;
+        if (data && Array.isArray(data.pins)) {
+          pins = normalizeHomePins(data.pins);
+        } else {
+          // Первый запуск: переносим локальный выбор (или «Сейчас») на станцию.
+          var local = store.get(HOME_PINS_KEY, null);
+          pins = Array.isArray(local)
+            ? normalizeHomePins(local) : HOME_DEFAULT_PINS.slice();
+          saveHomePinnedToStation(pins);
+        }
+        saveHomePinned(pins);
+        applyHomePins();
+      }).catch(function () {});
   }
 
   function homeCardById(id) {
@@ -114,17 +172,8 @@
     if (on && index < 0) list.push(id);
     if (!on && index >= 0) list.splice(index, 1);
     saveHomePinned(list);
-    if (State.tab === 'home') {
-      applyHomeVisibility('home');
-      loadHomePinnedData();
-      if (typeof startBtCardPoll === 'function' &&
-          typeof stopBtCardPoll === 'function') {
-        if (homeCardVisible('h-bt')) startBtCardPoll();
-        else stopBtCardPoll();
-      }
-    } else {
-      updateHomePinButtons();
-    }
+    applyHomePins();
+    saveHomePinnedToStation(list);
   }
 
   function toggleHomePin(card) {
@@ -220,4 +269,5 @@
         }
       });
     }
+    loadHomePins();
   }
