@@ -2,7 +2,6 @@
   var HOME_PINS_KEY = 'home-pins';
   var HOME_FIXED_CLASS = 'c-home-model';
   var HOME_DEFAULT_PINS = ['h-home-now'];
-  var homePinsSaveSeq = 0;
 
   function normalizeHomePins(items) {
     var out = [];
@@ -26,6 +25,11 @@
     store.set(HOME_PINS_KEY, list);
   }
 
+  function setHomePinnedList(list) {
+    saveHomePinned(normalizeHomePins(list));
+    applyHomePins();
+  }
+
   function applyHomePins() {
     if (State.tab === 'home') {
       applyHomeVisibility('home');
@@ -38,41 +42,6 @@
     } else {
       updateHomePinButtons();
     }
-  }
-
-  function saveHomePinnedToStation(list) {
-    var seq = ++homePinsSaveSeq;
-    return cgi('home_pins.py', { pins: list }, { timeout: 10000, silent: true })
-      .then(function (data) {
-        if (seq !== homePinsSaveSeq) return;
-        if (data && Array.isArray(data.pins)) {
-          store.set(HOME_PINS_KEY, normalizeHomePins(data.pins));
-        }
-      }).catch(function (err) {
-        if (seq !== homePinsSaveSeq) return;
-        toast('Главная: ' + err.message, 'bad');
-        loadHomePins();
-      });
-  }
-
-  function loadHomePins() {
-    var seq = homePinsSaveSeq;
-    return cgi('home_pins.py', {}, { timeout: 10000, silent: true })
-      .then(function (data) {
-        if (seq !== homePinsSaveSeq) return;
-        var pins;
-        if (data && Array.isArray(data.pins)) {
-          pins = normalizeHomePins(data.pins);
-        } else {
-          // Первый запуск: переносим локальный выбор (или «Сейчас») на станцию.
-          var local = store.get(HOME_PINS_KEY, null);
-          pins = Array.isArray(local)
-            ? normalizeHomePins(local) : HOME_DEFAULT_PINS.slice();
-          saveHomePinnedToStation(pins);
-        }
-        saveHomePinned(pins);
-        applyHomePins();
-      }).catch(function () {});
   }
 
   function homeCardById(id) {
@@ -173,7 +142,6 @@
     if (!on && index >= 0) list.splice(index, 1);
     saveHomePinned(list);
     applyHomePins();
-    saveHomePinnedToStation(list);
   }
 
   function toggleHomePin(card) {
@@ -269,5 +237,4 @@
         }
       });
     }
-    loadHomePins();
   }

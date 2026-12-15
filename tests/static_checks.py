@@ -781,7 +781,9 @@ def test_voice_mic_mode():
 
 def test_home_pins():
     html = read(os.path.join(ROOT, "index.html"))
-    home_pins_py = read(os.path.join(ROOT, "cgi-bin", "home_pins.py"))
+    layout_py = read(os.path.join(ROOT, "cgi-bin", "layout_presets.py"))
+    default_presets = read(os.path.join(
+        ROOT, "cgi-bin", "default_layout_presets.json"))
     check("главная: только 3D-модель закреплена постоянно",
           'homePinsDlg' in html and 'id="btnHomePins"' in html
           and "HOME_FIXED_CLASS = 'c-home-model'" in html
@@ -791,10 +793,11 @@ def test_home_pins():
               "function initHomePins", "function toggleHomePin",
               "function applyHomeVisibility", "function loadHomePinnedData",
               "function homeCardVisible")))
-    check("главная: закрепления сохраняются на станции",
-          "def load_pins" in home_pins_py and "def save_pins" in home_pins_py
-          and "home_pins.py" in html and "function loadHomePins" in html
-          and "function saveHomePinnedToStation" in html)
+    check("главная: закрепления входят в пресеты раскладки",
+          "pins" in layout_py and '"pins"' in default_presets
+          and "homePinnedList()" in html
+          and "setHomePinnedList(layout.pins)" in html
+          and "function setHomePinnedList" in html)
 
 
 def test_network_watch():

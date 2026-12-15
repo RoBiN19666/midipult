@@ -29,7 +29,6 @@ import discovery  # noqa: E402
 import display  # noqa: E402
 import files  # noqa: E402
 import glagol  # noqa: E402
-import home_pins  # noqa: E402
 import llm  # noqa: E402
 import layout_presets  # noqa: E402
 import media  # noqa: E402
@@ -3264,34 +3263,10 @@ def test_layout_presets_sanitize():
           layout_presets.clean_layout({"menu": "left"})["menu"] == "left")
     check("раскладка: мусорное положение меню → top",
           layout_presets.clean_layout({"menu": "hack"})["menu"] == "top")
-
-
-def test_home_pins_store():
-    import tempfile
-
-    fd, path = tempfile.mkstemp(prefix="mypult-home-pins-", suffix=".json")
-    os.close(fd)
-    os.remove(path)
-    old = home_pins.STORE
-    try:
-        home_pins.STORE = path
-        check("главная: файла закреплений ещё нет",
-              home_pins.load_pins() is None)
-        saved = home_pins.save_pins(
-            ["h-home-now", "h-home-now", "bad id", 5, "h-alarm"])
-        check("главная: id закреплений чистятся и не дублируются",
-              saved == ["h-home-now", "h-alarm"], str(saved))
-        check("главная: закрепления читаются со станции",
-              home_pins.load_pins() == ["h-home-now", "h-alarm"])
-        home_pins.save_pins([])
-        check("главная: пустой набор сохраняется",
-              home_pins.load_pins() == [])
-    finally:
-        home_pins.STORE = old
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    pinned = layout_presets.clean_layout(
+        {"pins": ["h-home-now", "h-home-now", "bad id", "h-alarm"]})
+    check("раскладка: закреплённые карточки чистятся и не дублируются",
+          pinned["pins"] == ["h-home-now", "h-alarm"], str(pinned["pins"]))
 
 
 def main():
@@ -3349,7 +3324,6 @@ def main():
         test_display_auto,
         test_display_clock_timezone,
         test_layout_presets_sanitize,
-        test_home_pins_store,
         test_display_segment_guard,
         test_display_reset,
         test_auth_guard,

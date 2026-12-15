@@ -392,7 +392,8 @@
           order: order,
           spans: loadMap(SPANS_KEY),
           rows: loadMap(ROWS_KEY),
-          menu: document.body.dataset.menu || 'top'
+          menu: document.body.dataset.menu || 'top',
+          pins: typeof homePinnedList === 'function' ? homePinnedList() : []
         };
       },
       apply: function (layout) {
@@ -414,6 +415,9 @@
         saveMap(ROWS_KEY, layout.rows || {});
         if (layout.menu && typeof applyMenuPosition === 'function') {
           applyMenuPosition(layout.menu);
+        }
+        if (Array.isArray(layout.pins) && typeof setHomePinnedList === 'function') {
+          setHomePinnedList(layout.pins);
         }
         applySizes();
         saveCardOrder();

@@ -5,6 +5,9 @@
       "name": "По умолчанию",
       "mode": "wide",
       "layout": {
+        "pins": [
+          "h-home-now"
+        ],
         "order": [
           "h-home",
           "h-home-now",

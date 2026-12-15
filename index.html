@@ -4087,7 +4087,7 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
 
   <section class="card c-sys" data-group="settings" data-card-id="layout-presets" aria-labelledby="h-layout-presets">
     <h2 id="h-layout-presets"><span class="dot"></span>Раскладка</h2>
-    <div class="seg-note">Пресеты порядка и размеров карточек. Для компьютера, планшета и телефона — отдельно; хранятся на станции.</div>
+    <div class="seg-note">Пресеты порядка, размеров, положения меню и закреплённых на главной карточек. Для компьютера, планшета и телефона — отдельно; хранятся на станции.</div>
     <div class="row" style="margin-top:12px">
       <select id="layoutPreset" class="net-input" aria-label="Пресет раскладки"></select>
       <button class="btn sm" id="btnLayoutApply">Применить</button>
@@ -15553,7 +15553,8 @@ function applyState(data) {
           order: order,
           spans: loadMap(SPANS_KEY),
           rows: loadMap(ROWS_KEY),
-          menu: document.body.dataset.menu || 'top'
+          menu: document.body.dataset.menu || 'top',
+          pins: typeof homePinnedList === 'function' ? homePinnedList() : []
         };
       },
       apply: function (layout) {
@@ -15575,6 +15576,9 @@ function applyState(data) {
         saveMap(ROWS_KEY, layout.rows || {});
         if (layout.menu && typeof applyMenuPosition === 'function') {
           applyMenuPosition(layout.menu);
+        }
+        if (Array.isArray(layout.pins) && typeof setHomePinnedList === 'function') {
+          setHomePinnedList(layout.pins);
         }
         applySizes();
         saveCardOrder();
@@ -17156,7 +17160,6 @@ function applyState(data) {
   var HOME_PINS_KEY = 'home-pins';
   var HOME_FIXED_CLASS = 'c-home-model';
   var HOME_DEFAULT_PINS = ['h-home-now'];
-  var homePinsSaveSeq = 0;
 
   function normalizeHomePins(items) {
     var out = [];
@@ -17180,6 +17183,11 @@ function applyState(data) {
     store.set(HOME_PINS_KEY, list);
   }
 
+  function setHomePinnedList(list) {
+    saveHomePinned(normalizeHomePins(list));
+    applyHomePins();
+  }
+
   function applyHomePins() {
     if (State.tab === 'home') {
       applyHomeVisibility('home');
@@ -17192,41 +17200,6 @@ function applyState(data) {
     } else {
       updateHomePinButtons();
     }
-  }
-
-  function saveHomePinnedToStation(list) {
-    var seq = ++homePinsSaveSeq;
-    return cgi('home_pins.py', { pins: list }, { timeout: 10000, silent: true })
-      .then(function (data) {
-        if (seq !== homePinsSaveSeq) return;
-        if (data && Array.isArray(data.pins)) {
-          store.set(HOME_PINS_KEY, normalizeHomePins(data.pins));
-        }
-      }).catch(function (err) {
-        if (seq !== homePinsSaveSeq) return;
-        toast('Главная: ' + err.message, 'bad');
-        loadHomePins();
-      });
-  }
-
-  function loadHomePins() {
-    var seq = homePinsSaveSeq;
-    return cgi('home_pins.py', {}, { timeout: 10000, silent: true })
-      .then(function (data) {
-        if (seq !== homePinsSaveSeq) return;
-        var pins;
-        if (data && Array.isArray(data.pins)) {
-          pins = normalizeHomePins(data.pins);
-        } else {
-          // Первый запуск: переносим локальный выбор (или «Сейчас») на станцию.
-          var local = store.get(HOME_PINS_KEY, null);
-          pins = Array.isArray(local)
-            ? normalizeHomePins(local) : HOME_DEFAULT_PINS.slice();
-          saveHomePinnedToStation(pins);
-        }
-        saveHomePinned(pins);
-        applyHomePins();
-      }).catch(function () {});
   }
 
   function homeCardById(id) {
@@ -17327,7 +17300,6 @@ function applyState(data) {
     if (!on && index >= 0) list.splice(index, 1);
     saveHomePinned(list);
     applyHomePins();
-    saveHomePinnedToStation(list);
   }
 
   function toggleHomePin(card) {
@@ -17423,7 +17395,6 @@ function applyState(data) {
         }
       });
     }
-    loadHomePins();
   }
   /* ─────────── инициализация ─────────── */
   function buildRing() {

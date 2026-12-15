@@ -1,6 +1,6 @@
 #!/opt/bin/python3
 # -*- coding: utf-8 -*-
-"""Пресеты раскладки панели (порядок, ширина и высота карточек).
+"""Пресеты раскладки панели (порядок, ширина, высота и закреплённые карточки).
 
     POST /cgi-bin/layout_presets.py {"action":"list"}
     POST /cgi-bin/layout_presets.py {"action":"save","name":"Дом","mode":"wide",
@@ -26,6 +26,7 @@ STORE = "/data/mypult/layout_presets.json"
 DEFAULT_STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "default_layout_presets.json")
 MAX_PRESETS = 40
+MAX_PINS = 64
 NAME_MAX = 40
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 MODES = ("wide", "touch", "phone")
@@ -49,7 +50,7 @@ def save_presets(presets):
 
 def clean_layout(raw):
     """Только безопасные идентификаторы карточек и размеры в допустимых пределах."""
-    layout = {"order": [], "spans": {}, "rows": {}, "menu": "top"}
+    layout = {"order": [], "spans": {}, "rows": {}, "menu": "top", "pins": []}
     if not isinstance(raw, dict):
         return layout
     menu = str(raw.get("menu") or "").strip().lower()
@@ -73,6 +74,15 @@ def clean_layout(raw):
                 continue
             if low <= number <= high:
                 layout[key][name] = number
+    pins = raw.get("pins")
+    if isinstance(pins, list):
+        for item in pins[:200]:
+            if not isinstance(item, str) or not ID_RE.match(item):
+                continue
+            if item not in layout["pins"]:
+                layout["pins"].append(item)
+            if len(layout["pins"]) >= MAX_PINS:
+                break
     return layout
 
 
