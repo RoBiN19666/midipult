@@ -43,6 +43,7 @@ WORKER_LOG = os.path.join(DATA_ROOT, "update-worker.log")
 LOCK_PATH = os.path.join(DATA_ROOT, "update.lock")
 SETTINGS_PATH = os.path.join(DATA_ROOT, "update.json")
 CHANNELS = ("stable", "beta")
+ACTIVE_STATES = ("queued", "downloading", "installing", "rollback")
 CACHE_TTL = 24 * 60 * 60
 MAX_ARCHIVE = 50 * 1024 * 1024
 ASSET_HOSTS = frozenset({
@@ -123,8 +124,31 @@ def set_channel(value):
         raise ValueError("канал: stable или beta")
     data = load_settings()
     data["channel"] = value
+    if value == "beta":
+        # Автообновление относится только к стабильному каналу.
+        data["auto_update"] = False
     common.write_json(SETTINGS_PATH, data, mode=0o600)
     return value
+
+
+def auto_update_allowed():
+    """Автообновление доступно только на стабильном канале."""
+    return channel() == "stable"
+
+
+def auto_update_enabled():
+    settings = load_settings()
+    return (auto_update_allowed() and bool(settings.get("auto_update")))
+
+
+def set_auto_update(value):
+    enabled = bool(value)
+    if enabled and not auto_update_allowed():
+        raise ValueError("Автообновление доступно только на стабильном канале")
+    data = load_settings()
+    data["auto_update"] = enabled
+    common.write_json(SETTINGS_PATH, data, mode=0o600)
+    return enabled
 
 
 def wanted_update(target, current, chan, current_beta=False):
@@ -363,7 +387,59 @@ def public_release(cache):
         "error": cache.get("error") or "",
         "archive": cache.get("archive") or None,
         "sha": cache.get("sha") or None,
+        "auto_update": auto_update_enabled(),
+        "auto_update_allowed": auto_update_allowed(),
     }
+
+
+def auto_update_tick():
+    """Один шаг автообновления: только более новая стабильная версия."""
+    if not auto_update_enabled():
+        return {"ok": True, "skipped": "disabled"}
+    if read_status().get("state") in ACTIVE_STATES:
+        return {"ok": True, "skipped": "busy"}
+    cache = check(False)
+    if not cache.get("update_available"):
+        return {"ok": True, "skipped": "no-update"}
+    version = str(cache.get("version") or "")
+    if cache.get("prerelease") or is_prerelease(version):
+        return {"ok": True, "skipped": "prerelease"}
+    if not newer(version, current_version()):
+        return {"ok": True, "skipped": "not-newer"}
+    archive, sha = cache.get("archive"), cache.get("sha")
+    if not archive or not sha:
+        return {"ok": True, "skipped": "no-assets"}
+    try:
+        if os.path.exists(LOCK_PATH) and time.time() - os.path.getmtime(LOCK_PATH) > 600:
+            os.remove(LOCK_PATH)
+        fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.write(fd, str(os.getpid()).encode("ascii"))
+        os.close(fd)
+    except FileExistsError:
+        return {"ok": True, "skipped": "busy"}
+    write_status(state="queued", **{
+        "from": current_version(), "to": version,
+        "message": "Автообновление: запускаю установку…",
+        "error": "", "rolled_back": False, "installed": "",
+        "backup": "", "finished_at": 0,
+    })
+    log = open(WORKER_LOG, "ab")
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--worker",
+             version, archive["url"], sha["url"], "0"],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True, close_fds=True, cwd=DATA_ROOT,
+        )
+    except Exception:
+        try:
+            os.remove(LOCK_PATH)
+        except OSError:
+            pass
+        raise
+    finally:
+        log.close()
+    return {"ok": True, "started": True, "version": version}
 
 
 # --------------------------------------------------------------------------- #
@@ -758,6 +834,15 @@ def main():
         except OSError:
             pass
         common.respond(200, public_release(check(True)))
+        return
+
+    if "auto_update" in data:
+        try:
+            set_auto_update(common.truthy(data.get("auto_update")))
+        except ValueError as exc:
+            common.fail(400, str(exc))
+            return
+        common.respond(200, public_release(check(False)))
         return
 
     if common.truthy(data.get("rollback")):

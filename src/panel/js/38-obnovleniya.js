@@ -31,6 +31,17 @@
   function renderUpdateInfo(data) {
     State.updateInfo = data || null;
     if (el.updChannel) el.updChannel.value = (data && data.channel) || 'stable';
+    if (typeof refreshDropdowns === 'function') refreshDropdowns();
+    var autoAllowed = !!(data && data.auto_update_allowed);
+    if (el.updAuto) {
+      el.updAuto.checked = autoAllowed && !!(data && data.auto_update);
+      el.updAuto.disabled = !autoAllowed || State.updateRunning;
+    }
+    if (el.updAutoNote) {
+      el.updAutoNote.textContent = !autoAllowed
+        ? 'только на стабильном канале'
+        : (data && data.auto_update ? 'включено · только стабильные релизы' : 'выключено');
+    }
     var current = (data && data.current) || State.version || '—';
     var installedBeta = !!(data && data.installed_prerelease);
     var downgrade = !!(installedBeta && data && !data.prerelease && data.latest &&
@@ -136,18 +147,32 @@
     });
   }
 
-  function rollbackUpdate() {
-    if (!window.confirm('Откатить последнее обновление? Панель перезапустится.')) return;
-    if (State.updateRunning) return;
-    State.updateRunning = true;
-    el.updState.textContent = 'Запускаю откат…';
-    return cgi('update.py', { rollback: 1 }, { timeout: 30000, silent: true })
-      .then(function () { pollUpdateStatus(0); })
-      .catch(function (err) {
-        State.updateRunning = false;
-        el.updState.textContent = 'Откат не запущен: ' + err.message;
-        toast('Откат: ' + err.message, 'bad');
+  function setAutoUpdate(value) {
+    return cgi('update.py', { auto_update: value ? 1 : 0 }, { timeout: 25000 })
+      .then(function (data) {
+        renderUpdateInfo(data);
+        toast(value ? 'Автообновление включено' : 'Автообновление выключено', 'ok');
+      }).catch(function (err) {
+        toast('Автообновление: ' + err.message, 'bad');
+        loadUpdateInfo(false, false);
       });
+  }
+
+  function rollbackUpdate() {
+    if (State.updateRunning) return;
+    return askConfirm('Откатить последнее обновление? Панель перезапустится.',
+      { yes: 'Откатить' }).then(function (ok) {
+      if (!ok) return;
+      State.updateRunning = true;
+      el.updState.textContent = 'Запускаю откат…';
+      return cgi('update.py', { rollback: 1 }, { timeout: 30000, silent: true })
+        .then(function () { pollUpdateStatus(0); })
+        .catch(function (err) {
+          State.updateRunning = false;
+          el.updState.textContent = 'Откат не запущен: ' + err.message;
+          toast('Откат: ' + err.message, 'bad');
+        });
+    });
   }
 
   function pollUpdateStatus(attempt) {
@@ -215,4 +240,3 @@
       toast('Обновление: ' + err.message, 'bad');
     });
   }
-

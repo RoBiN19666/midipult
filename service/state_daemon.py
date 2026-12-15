@@ -32,6 +32,7 @@ import player  # noqa: E402
 import sounds  # noqa: E402
 import status  # noqa: E402
 import system  # noqa: E402
+import update  # noqa: E402
 import vpn  # noqa: E402
 
 try:
@@ -350,6 +351,21 @@ def network_watch_loop():
         time.sleep(60)
 
 
+def update_watch_loop():
+    """Автообновление стабильных релизов, если оно включено в панели."""
+    time.sleep(300)
+    while True:
+        try:
+            result = update.auto_update_tick()
+            if result.get("started"):
+                print(time.strftime("%H:%M:%S"),
+                      "autoupdate: запускаю обновление v%s"
+                      % result.get("version"), flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(time.strftime("%H:%M:%S"), "autoupdate: ошибка:", exc, flush=True)
+        time.sleep(1800)
+
+
 CLOCK_MODES = ("wave", "pulse", "rainbow", "snake", "scan", "sparkle", "sunrise", "off")
 
 
@@ -583,6 +599,7 @@ def main():
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=sounds_loop, daemon=True).start()
     threading.Thread(target=network_watch_loop, daemon=True).start()
+    threading.Thread(target=update_watch_loop, daemon=True).start()
     CLOCK.start()
     if discovery is not None:
         try:

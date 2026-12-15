@@ -805,6 +805,21 @@ def test_network_watch():
           and "vpn.restart_if_running()" in daemon_py)
 
 
+def test_update_controls():
+    html = read(os.path.join(ROOT, "index.html"))
+    update_py = read(os.path.join(ROOT, "cgi-bin", "update.py"))
+    daemon_py = read(os.path.join(ROOT, "service", "state_daemon.py"))
+    check("обновления: предупреждения показываются диалогом панели",
+          "askConfirm('Бета-канал" in html
+          and "window.confirm('Бета-канал" not in html
+          and "askConfirm('Автообновление" in html)
+    check("обновления: автообновление только для стабильного канала",
+          'id="updAuto"' in html and "auto_update_allowed" in html
+          and "def auto_update_tick" in update_py
+          and "auto_update" in update_py
+          and "update_watch_loop" in daemon_py)
+
+
 def main():
     for test in (
         test_encoding,
@@ -836,6 +851,7 @@ def main():
         test_dns_probe_hardening,
         test_home_pins,
         test_network_watch,
+        test_update_controls,
         test_voice_mic_mode,
     ):
         try:

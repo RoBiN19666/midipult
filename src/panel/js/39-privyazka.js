@@ -727,14 +727,46 @@
     el.btnUpdateCheck.addEventListener('click', function () { loadUpdateInfo(true, true); });
     if (el.updChannel) {
       el.updChannel.addEventListener('change', function () {
+        var select = this;
         var value = this.value;
-        if (value === 'beta' && !window.confirm(
-          'Бета-канал: сборки могут быть нестабильными и ломать панель. ' +
-          'Вернуться на стабильную версию можно в любой момент. Включить?')) {
-          this.value = 'stable';
+        if (value === 'beta') {
+          askConfirm('Бета-канал: сборки могут быть нестабильными и ломать панель. ' +
+            'Автообновление на бете отключается. Вернуться на стабильную версию ' +
+            'можно в любой момент. Включить?', { yes: 'Включить' }).then(function (ok) {
+            if (!ok) {
+              select.value = 'stable';
+              if (typeof refreshDropdowns === 'function') refreshDropdowns();
+              return;
+            }
+            setUpdateChannel(value);
+          });
           return;
         }
         setUpdateChannel(value);
+      });
+    }
+    if (el.updAuto) {
+      el.updAuto.addEventListener('change', function () {
+        var box = this;
+        if (!box.checked) {
+          setAutoUpdate(false);
+          return;
+        }
+        var info = State.updateInfo || {};
+        if (info.channel !== 'stable') {
+          box.checked = false;
+          toast('Автообновление доступно только на стабильном канале', 'warn');
+          return;
+        }
+        askConfirm('Автообновление будет автоматически устанавливать новые ' +
+          'стабильные релизы и перезапускать панель. Включить?',
+          { yes: 'Включить' }).then(function (ok) {
+          if (!ok) {
+            box.checked = false;
+            return;
+          }
+          setAutoUpdate(true);
+        });
       });
     }
     if (el.btnUpdateRollback) {

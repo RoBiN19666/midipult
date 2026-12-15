@@ -4038,6 +4038,11 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       </label>
       <button class="btn sm ghost" id="btnUpdateRollback">Откатить обновление</button>
     </div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
+      <label class="llm-toggle"><input type="checkbox" id="updAuto">
+        <span>Автообновление (только стабильный канал)</span></label>
+      <span class="seg-note" id="updAutoNote">выключено</span>
+    </div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
       <input type="text" class="net-input" id="updLocalPath" style="flex:1 1 220px;min-width:0"
              placeholder="/tmp/midipult-0.6.16.tar.gz" aria-label="Путь к архиву на колонке">
@@ -16047,6 +16052,17 @@ function applyState(data) {
   function renderUpdateInfo(data) {
     State.updateInfo = data || null;
     if (el.updChannel) el.updChannel.value = (data && data.channel) || 'stable';
+    if (typeof refreshDropdowns === 'function') refreshDropdowns();
+    var autoAllowed = !!(data && data.auto_update_allowed);
+    if (el.updAuto) {
+      el.updAuto.checked = autoAllowed && !!(data && data.auto_update);
+      el.updAuto.disabled = !autoAllowed || State.updateRunning;
+    }
+    if (el.updAutoNote) {
+      el.updAutoNote.textContent = !autoAllowed
+        ? 'только на стабильном канале'
+        : (data && data.auto_update ? 'включено · только стабильные релизы' : 'выключено');
+    }
     var current = (data && data.current) || State.version || '—';
     var installedBeta = !!(data && data.installed_prerelease);
     var downgrade = !!(installedBeta && data && !data.prerelease && data.latest &&
@@ -16152,18 +16168,32 @@ function applyState(data) {
     });
   }
 
-  function rollbackUpdate() {
-    if (!window.confirm('Откатить последнее обновление? Панель перезапустится.')) return;
-    if (State.updateRunning) return;
-    State.updateRunning = true;
-    el.updState.textContent = 'Запускаю откат…';
-    return cgi('update.py', { rollback: 1 }, { timeout: 30000, silent: true })
-      .then(function () { pollUpdateStatus(0); })
-      .catch(function (err) {
-        State.updateRunning = false;
-        el.updState.textContent = 'Откат не запущен: ' + err.message;
-        toast('Откат: ' + err.message, 'bad');
+  function setAutoUpdate(value) {
+    return cgi('update.py', { auto_update: value ? 1 : 0 }, { timeout: 25000 })
+      .then(function (data) {
+        renderUpdateInfo(data);
+        toast(value ? 'Автообновление включено' : 'Автообновление выключено', 'ok');
+      }).catch(function (err) {
+        toast('Автообновление: ' + err.message, 'bad');
+        loadUpdateInfo(false, false);
       });
+  }
+
+  function rollbackUpdate() {
+    if (State.updateRunning) return;
+    return askConfirm('Откатить последнее обновление? Панель перезапустится.',
+      { yes: 'Откатить' }).then(function (ok) {
+      if (!ok) return;
+      State.updateRunning = true;
+      el.updState.textContent = 'Запускаю откат…';
+      return cgi('update.py', { rollback: 1 }, { timeout: 30000, silent: true })
+        .then(function () { pollUpdateStatus(0); })
+        .catch(function (err) {
+          State.updateRunning = false;
+          el.updState.textContent = 'Откат не запущен: ' + err.message;
+          toast('Откат: ' + err.message, 'bad');
+        });
+    });
   }
 
   function pollUpdateStatus(attempt) {
@@ -16231,7 +16261,6 @@ function applyState(data) {
       toast('Обновление: ' + err.message, 'bad');
     });
   }
-
   /* ─────────── привязка ─────────── */
   function bind() {
     el.btnDebug.addEventListener('click', function () {
@@ -16961,14 +16990,46 @@ function applyState(data) {
     el.btnUpdateCheck.addEventListener('click', function () { loadUpdateInfo(true, true); });
     if (el.updChannel) {
       el.updChannel.addEventListener('change', function () {
+        var select = this;
         var value = this.value;
-        if (value === 'beta' && !window.confirm(
-          'Бета-канал: сборки могут быть нестабильными и ломать панель. ' +
-          'Вернуться на стабильную версию можно в любой момент. Включить?')) {
-          this.value = 'stable';
+        if (value === 'beta') {
+          askConfirm('Бета-канал: сборки могут быть нестабильными и ломать панель. ' +
+            'Автообновление на бете отключается. Вернуться на стабильную версию ' +
+            'можно в любой момент. Включить?', { yes: 'Включить' }).then(function (ok) {
+            if (!ok) {
+              select.value = 'stable';
+              if (typeof refreshDropdowns === 'function') refreshDropdowns();
+              return;
+            }
+            setUpdateChannel(value);
+          });
           return;
         }
         setUpdateChannel(value);
+      });
+    }
+    if (el.updAuto) {
+      el.updAuto.addEventListener('change', function () {
+        var box = this;
+        if (!box.checked) {
+          setAutoUpdate(false);
+          return;
+        }
+        var info = State.updateInfo || {};
+        if (info.channel !== 'stable') {
+          box.checked = false;
+          toast('Автообновление доступно только на стабильном канале', 'warn');
+          return;
+        }
+        askConfirm('Автообновление будет автоматически устанавливать новые ' +
+          'стабильные релизы и перезапускать панель. Включить?',
+          { yes: 'Включить' }).then(function (ok) {
+          if (!ok) {
+            box.checked = false;
+            return;
+          }
+          setAutoUpdate(true);
+        });
       });
     }
     if (el.btnUpdateRollback) {
@@ -18828,6 +18889,7 @@ function applyState(data) {
       'confirmDlg', 'confirmText', 'btnConfirmNo', 'btnConfirmYes',
       'updCurrent', 'updChecked', 'updNew', 'updNewTitle', 'updNotes', 'updHint',
       'updState', 'btnUpdateCheck', 'btnUpdateApply', 'updChannel', 'btnUpdateRollback',
+      'updAuto', 'updAutoNote',
     'updLocalPath', 'btnUpdLocal', 'updLocalHint',
       'updateDlg', 'updateDlgVer', 'updateDlgFrom', 'updateDlgNotes', 'updateDismiss',
       'btnUpdateLater', 'btnUpdateDlgNo', 'btnUpdateDlgYes',

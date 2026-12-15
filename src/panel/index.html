@@ -1044,6 +1044,11 @@
       </label>
       <button class="btn sm ghost" id="btnUpdateRollback">Откатить обновление</button>
     </div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
+      <label class="llm-toggle"><input type="checkbox" id="updAuto">
+        <span>Автообновление (только стабильный канал)</span></label>
+      <span class="seg-note" id="updAutoNote">выключено</span>
+    </div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
       <input type="text" class="net-input" id="updLocalPath" style="flex:1 1 220px;min-width:0"
              placeholder="/tmp/midipult-0.6.16.tar.gz" aria-label="Путь к архиву на колонке">

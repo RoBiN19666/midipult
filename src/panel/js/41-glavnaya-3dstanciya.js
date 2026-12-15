@@ -1421,6 +1421,7 @@
       'confirmDlg', 'confirmText', 'btnConfirmNo', 'btnConfirmYes',
       'updCurrent', 'updChecked', 'updNew', 'updNewTitle', 'updNotes', 'updHint',
       'updState', 'btnUpdateCheck', 'btnUpdateApply', 'updChannel', 'btnUpdateRollback',
+      'updAuto', 'updAutoNote',
     'updLocalPath', 'btnUpdLocal', 'updLocalHint',
       'updateDlg', 'updateDlgVer', 'updateDlgFrom', 'updateDlgNotes', 'updateDismiss',
       'btnUpdateLater', 'btnUpdateDlgNo', 'btnUpdateDlgYes',

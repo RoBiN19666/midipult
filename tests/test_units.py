@@ -2204,6 +2204,100 @@ def test_update_beta_channel():
         update.load_settings = old_settings
 
 
+def test_update_auto_update():
+    import json
+    import tempfile
+
+    fd, settings_path = tempfile.mkstemp(prefix="mypult-update-settings-", suffix=".json")
+    os.close(fd)
+    fd, log_path = tempfile.mkstemp(prefix="mypult-update-log-", suffix=".log")
+    os.close(fd)
+    lock_path = log_path + ".lock"
+    old_path = update.SETTINGS_PATH
+    old = (update.auto_update_enabled, update.read_status, update.check,
+           update.current_version, update.subprocess.Popen,
+           update.WORKER_LOG, update.LOCK_PATH, update.write_status)
+    spawned = []
+    status_calls = []
+    try:
+        update.SETTINGS_PATH = settings_path
+        with open(settings_path, "w", encoding="utf-8") as fh:
+            json.dump({"channel": "stable"}, fh)
+        check("update: автообновление по умолчанию выключено",
+              update.auto_update_enabled() is False)
+        update.set_auto_update(True)
+        check("update: автообновление включается на стабильном канале",
+              update.auto_update_enabled() is True
+              and update.load_settings().get("auto_update") is True)
+        update.set_channel("beta")
+        check("update: переход на бету выключает автообновление",
+              update.load_settings().get("auto_update") is False)
+        try:
+            update.set_auto_update(True)
+            rejected = False
+        except ValueError:
+            rejected = True
+        check("update: на бете автообновление не включается", rejected)
+        update.set_channel("stable")
+        update.set_auto_update(True)
+        public = update.public_release({"channel": "stable", "current": "0.8.2"})
+        check("update: статус отдаёт доступность и настройку автообновления",
+              public.get("auto_update") is True
+              and public.get("auto_update_allowed") is True, str(public))
+
+        update.auto_update_enabled = lambda: True
+        update.read_status = lambda: {"state": "idle"}
+        update.current_version = lambda: "0.8.2"
+        update.check = lambda force=False: {
+            "update_available": True, "version": "0.8.3", "prerelease": False,
+            "archive": {"url": "https://github.com/a.tar.gz"},
+            "sha": {"url": "https://github.com/a.tar.gz.sha256"},
+        }
+        update.subprocess.Popen = lambda args, **kwargs: spawned.append(args)
+        update.WORKER_LOG = log_path
+        update.LOCK_PATH = lock_path
+        update.write_status = lambda **kw: status_calls.append(kw)
+        result = update.auto_update_tick()
+        check("update: автообновление запускает воркер стабильного релиза",
+              result.get("started") is True and spawned
+              and "--worker" in spawned[0] and spawned[0][-1] == "0",
+              str(result))
+        check("update: автообновление ставит статус queued",
+              bool(status_calls) and status_calls[-1].get("state") == "queued",
+              str(status_calls))
+
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
+        update.check = lambda force=False: {
+            "update_available": True, "version": "0.8.4-beta",
+            "prerelease": True,
+            "archive": {"url": "x"}, "sha": {"url": "y"},
+        }
+        result = update.auto_update_tick()
+        check("update: бета не устанавливается автообновлением",
+              result.get("skipped") == "prerelease" and len(spawned) == 1,
+              str(result))
+        update.check = lambda force=False: {
+            "update_available": True, "version": "0.8.2", "prerelease": False,
+            "archive": {"url": "x"}, "sha": {"url": "y"},
+        }
+        result = update.auto_update_tick()
+        check("update: автообновление не делает откат вниз",
+              result.get("skipped") == "not-newer", str(result))
+    finally:
+        (update.auto_update_enabled, update.read_status, update.check,
+         update.current_version, update.subprocess.Popen,
+         update.WORKER_LOG, update.LOCK_PATH, update.write_status) = old
+        update.SETTINGS_PATH = old_path
+        for path in (settings_path, log_path, lock_path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def test_update_check_guard():
     import time
 
@@ -3237,6 +3331,7 @@ def main():
         test_discovery_payload,
         test_update_release_filter,
         test_update_beta_channel,
+        test_update_auto_update,
         test_update_check_guard,
         test_update_fetch_release,
         test_llm_chat_names,
