@@ -47,19 +47,14 @@
     return label ? label.textContent.trim() : group;
   }
 
-  // Видна ли группа карточек на текущем экране. Нужна модулям, которые
-  // опрашивают данные только на своём разделе (например, Bluetooth).
-  function groupVisible(group) {
-    if (State.tab === group) return true;
-    if (State.tab !== 'home') return false;
-    var pinned = homePinnedList();
-    var cards = document.querySelectorAll(
-      'main.grid > .card[data-group="' + group + '"]');
-    for (var i = 0; i < cards.length; i++) {
-      if (isFixedHomeCard(cards[i])) return group === 'home';
-      if (pinned.indexOf(cards[i].dataset.cardId) >= 0) return true;
-    }
-    return false;
+  // Видна ли конкретная карточка сейчас. Нужна модулям, которые опрашивают
+  // данные только на своём разделе (например, Bluetooth).
+  function homeCardVisible(id) {
+    var card = homeCardById(id);
+    if (!card || card.hidden) return false;
+    if (isFixedHomeCard(card)) return State.tab === 'home';
+    if (State.tab === 'home') return homePinnedList().indexOf(id) >= 0;
+    return card.dataset.group === State.tab;
   }
 
   function updateHomePinButtons() {
@@ -77,12 +72,14 @@
 
   function applyHomeVisibility(name) {
     var pinned = homePinnedList();
+    var hasPinned = false;
     Array.prototype.forEach.call(
       document.querySelectorAll('main.grid > .card'), function (card) {
         if (name === 'home') {
           var fixed = isFixedHomeCard(card);
           var index = pinned.indexOf(card.dataset.cardId);
           var visible = fixed || index >= 0;
+          if (index >= 0 && !card.hidden) hasPinned = true;
           card.classList.toggle('is-hidden', !visible);
           if (fixed) card.style.order = '0';
           else if (index >= 0) card.style.order = String(index + 1);
@@ -92,6 +89,8 @@
           card.classList.toggle('is-hidden', card.dataset.group !== name);
         }
       });
+    if (name === 'home') document.body.classList.toggle('home-no-pins', !hasPinned);
+    else document.body.classList.remove('home-no-pins');
     updateHomePinButtons();
   }
 
@@ -101,7 +100,8 @@
     homePinnedList().forEach(function (id) {
       var card = homeCardById(id);
       var group = card && card.dataset.group;
-      if (group && group !== 'home' && groups.indexOf(group) < 0) {
+      if (group && group !== 'home' && !card.hidden &&
+          groups.indexOf(group) < 0) {
         groups.push(group);
       }
     });
@@ -119,7 +119,7 @@
       loadHomePinnedData();
       if (typeof startBtCardPoll === 'function' &&
           typeof stopBtCardPoll === 'function') {
-        if (groupVisible('network')) startBtCardPoll();
+        if (homeCardVisible('h-bt')) startBtCardPoll();
         else stopBtCardPoll();
       }
     } else {

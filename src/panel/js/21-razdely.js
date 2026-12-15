@@ -319,7 +319,7 @@
     if (name === 'home' && typeof loadHomePinnedData === 'function') {
       loadHomePinnedData();
     }
-    if (typeof groupVisible === 'function' ? groupVisible('network') : name === 'network') startBtCardPoll();
+    if (typeof homeCardVisible === 'function' ? homeCardVisible('h-bt') : name === 'network') startBtCardPoll();
     else stopBtCardPoll();
     var activeTab = el.tabs.querySelector('.tab[aria-pressed="true"]');
     var mobileLabel = document.getElementById('mobileTabLabel');

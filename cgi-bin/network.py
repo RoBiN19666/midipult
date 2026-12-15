@@ -319,24 +319,11 @@ def status():
     }
 
 
-def ping_host(host, timeout=2):
-    """Короткий ICMP-пинг для проверки шлюза (BusyBox ping)."""
-    if not host:
-        return False
-    try:
-        code, _, _ = common.run(
-            ["/bin/ping", "-c", "1", "-W", str(max(1, int(timeout))), str(host)],
-            timeout=timeout + 3)
-        return code == 0
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def network_ok():
-    """Wi-Fi ассоциирован, есть IP и отвечает шлюз.
+    """Wi-Fi ассоциирован, есть IP и маршрут по умолчанию.
 
-    Проверять внешний интернет здесь не нужно: при проблеме именно
-    с подключением к точке доступа шлюз (и ping до него) не отвечает.
+    ICMP не используем: некоторые роутеры не отвечают на ping шлюза,
+    и тогда живая Wi-Fi сеть принималась бы за аварию и перезапускалась.
     """
     try:
         data = parse_status()
@@ -344,8 +331,7 @@ def network_ok():
             return False
         if not (data.get("ip_address") or address_info()[0]):
             return False
-        gw = gateway()
-        return bool(gw) and ping_host(gw, 2)
+        return bool(gateway())
     except Exception:  # noqa: BLE001
         return False
 
@@ -377,7 +363,7 @@ def recover_wifi(level=1):
     ip = data.get("ip_address") or address_info()[0]
     gw = gateway()
     connected = data.get("wpa_state") == "COMPLETED"
-    if connected and ip and gw and ping_host(gw, 2):
+    if connected and ip and gw:
         return {"action": "none", "level": level}
     if connected and level == 1:
         result = dhcp_renew()

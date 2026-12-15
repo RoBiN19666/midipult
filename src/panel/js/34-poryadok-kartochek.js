@@ -21,6 +21,8 @@
     }
 
     function moveCard(card, direction) {
+      // На главной порядок задают закреплённые карточки, а не DOM.
+      if (State.tab === 'home') return;
       var siblings = groupCards(card);
       var target = siblings[siblings.indexOf(card) + direction];
       if (!target) return;
@@ -123,6 +125,8 @@
     }
 
     function beginPointerDrag(card, event) {
+      // На главной перетаскивание карточек не меняет видимый порядок.
+      if (State.tab === 'home') return;
       if (event.pointerType && event.pointerType !== 'mouse') return;
       if (event.button !== 0 || !event.target.closest || event.target.closest('.card-move, .card-resize')) return;
       event.preventDefault();
@@ -587,4 +591,3 @@
       function (card) { return card.dataset.cardId; }).filter(Boolean);
     try { localStorage.setItem('mypult-cards', JSON.stringify(ids)); } catch (e) {}
   }
-

@@ -274,19 +274,28 @@ def sounds_loop():
         time.sleep(30)
 
 
+def netwatch_retry_delay(attempt):
+    """Пауза перед следующей попыткой: 3, 3, 5, 10, 15 минут, дальше 15."""
+    if attempt <= 2:
+        return 180
+    return min(900, 300 * (attempt - 2))
+
+
 def network_watch_loop():
     """Сторож Wi-Fi: после долгой потери сети сам переподключает колонку.
 
     Не трогает сеть, пока она жива. Если Wi-Fi ассоциирован, но нет IP или
-    шлюза — обновляет DHCP; если это не помогло, перезапускает интерфейс и
-    в крайнем случае штатный S40wifi. После восстановления сети перезапускает
-    активный VPN, чтобы sing-box не держал старые маршруты tun0.
+    маршрута — обновляет DHCP; если это не помогло, перезапускает интерфейс
+    и в крайнем случае штатный S40wifi. После восстановления сети перезапускает
+    активный VPN, чтобы sing-box не держал старые маршруты tun0. Если
+    перезапуск VPN не удался, повторяет его на следующих проверках.
     """
     time.sleep(180)
     down_checks = 0
-    level = 0
+    attempts = 0
     next_attempt = 0.0
-    recovering = False
+    vpn_restore_pending = False
+    vpn_retry_at = 0.0
     while True:
         try:
             ok = network.network_ok()
@@ -298,25 +307,38 @@ def network_watch_loop():
             if down_checks:
                 print(time.strftime("%H:%M:%S"), "netwatch: сеть восстановлена",
                       flush=True)
-            if recovering:
+            if vpn_restore_pending and now >= vpn_retry_at:
                 try:
-                    if vpn.restart_if_running():
+                    if vpn.running()[0]:
+                        started = vpn.restart_if_running()
+                    else:
+                        started = vpn.start_selected()
+                    if started:
                         print(time.strftime("%H:%M:%S"),
                               "netwatch: VPN перезапущен после восстановления сети",
                               flush=True)
+                        vpn_restore_pending = False
+                    else:
+                        vpn_restore_pending = False
                 except Exception as exc:  # noqa: BLE001
+                    vpn_retry_at = now + 120
                     print(time.strftime("%H:%M:%S"),
                           "netwatch: перезапуск VPN не удался:", exc, flush=True)
             down_checks = 0
-            level = 0
+            attempts = 0
             next_attempt = 0.0
-            recovering = False
         else:
             down_checks += 1
+            try:
+                if vpn.running()[0]:
+                    vpn_restore_pending = True
+            except Exception:  # noqa: BLE001
+                pass
             # Два сбоя подряд: не дёргаем сеть из-за одного кратковременного
             # таймаута. Дальше — попытки с возрастающей силой воздействия.
             if down_checks >= 2 and now >= next_attempt:
-                level = min(3, level + 1)
+                attempts += 1
+                level = min(3, attempts)
                 try:
                     result = network.recover_wifi(level)
                 except Exception as exc:  # noqa: BLE001
@@ -324,10 +346,7 @@ def network_watch_loop():
                 print(time.strftime("%H:%M:%S"),
                       "netwatch: сеть недоступна, шаг %d: %s"
                       % (level, result.get("action")), flush=True)
-                recovering = True
-                # Первые шаги повторяем через 3 минуты, перезапуск Wi-Fi —
-                # не чаще раза в 5 минут, чтобы не рвать соединение часто.
-                next_attempt = now + (180 if level < 3 else 300)
+                next_attempt = now + netwatch_retry_delay(attempts)
         time.sleep(60)
 
 

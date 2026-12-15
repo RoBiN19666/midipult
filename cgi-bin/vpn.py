@@ -15,15 +15,16 @@ sing-box качается один раз с GitHub в /data/mypult/bin. Кон�
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -477,21 +478,66 @@ def ping_server(server, timeout=2.5):
     return result
 
 
-def ping_servers(servers, timeout=2.5, workers=12):
-    """Проверить все серверы подписки параллельно, сохранив их порядок."""
+def ping_servers(servers, timeout=2.5, workers=12, deadline=30.0):
+    """Проверить все серверы подписки параллельно, сохранив их порядок.
+
+    Общий дедлайн важен: DNS-резолв не ограничивается socket-таймаутом,
+    поэтому зависший lookup не должен держать CGI дольше запроса панели.
+    """
     items = list(enumerate(servers or []))
     if not items:
         return []
+    results = [None] * len(items)
+    pending = queue.Queue()
+    for pair in items:
+        pending.put(pair)
 
-    def check(pair):
-        index, server = pair
-        data = dict(server) if isinstance(server, dict) else {}
-        data["index"] = index
-        return ping_server(data, timeout=timeout)
+    def worker():
+        while True:
+            try:
+                index, server = pending.get_nowait()
+            except queue.Empty:
+                return
+            data = dict(server) if isinstance(server, dict) else {}
+            data["index"] = index
+            results[index] = ping_server(data, timeout=timeout)
 
+    # Обычный ThreadPoolExecutor дожидается всех потоков при выходе из
+    # процесса, поэтому для общего дедлайна используем daemon-потоки.
     limit = max(1, min(int(workers or 1), len(items)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=limit) as pool:
-        return list(pool.map(check, items))
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(limit)]
+    for thread in threads:
+        thread.start()
+    stop = time.monotonic() + max(0.1, float(deadline))
+    for thread in threads:
+        thread.join(max(0.0, stop - time.monotonic()))
+    out = []
+    for index, server in items:
+        result = results[index]
+        if result is None:
+            data = dict(server) if isinstance(server, dict) else {}
+            result = {
+                "index": index,
+                "name": data.get("name") or "сервер",
+                "type": (data.get("outbound") or {}).get("type"),
+                "ok": False,
+                "ms": None,
+                "error": "таймаут проверки",
+            }
+        out.append(result)
+    return out
+
+
+def start_selected():
+    """Поднять VPN на выбранном в настройках сервере."""
+    settings = load_settings()
+    servers = settings.get("servers") or []
+    if not servers:
+        return False
+    index = common.to_int(settings.get("selected"), default=0,
+                          lo=0, hi=len(servers) - 1)
+    start(servers[index]["outbound"])
+    return True
 
 
 def restart_if_running():
@@ -503,14 +549,7 @@ def restart_if_running():
     alive, _ = running()
     if not alive:
         return False
-    settings = load_settings()
-    servers = settings.get("servers") or []
-    if not servers:
-        return False
-    index = common.to_int(settings.get("selected"), default=0,
-                          lo=0, hi=len(servers) - 1)
-    start(servers[index]["outbound"])
-    return True
+    return start_selected()
 
 
 def start(outbound):
@@ -644,7 +683,7 @@ def main():
                                       lo=0, hi=len(servers) - 1)
                 server = dict(servers[index])
                 server["index"] = index
-                results = [ping_server(server)]
+                results = ping_servers([server], workers=1, deadline=8.0)
             else:
                 results = ping_servers(servers)
         except Exception as exc:  # noqa: BLE001

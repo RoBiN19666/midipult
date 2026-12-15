@@ -1820,6 +1820,8 @@ body.booting main.grid,body.booting .tabs,body.booting footer{visibility:hidden}
   background:rgba(52,211,153,.13);
 }
 .home-pin-tools{width:100%}
+body[data-tab="home"] .card-move button:not(.card-pin){display:none}
+body[data-tab="home"].home-no-pins .c-home-model{grid-column:span 12}
 .home-pins-hint{margin:0 0 10px;line-height:1.45}
 .home-pins-list{
   display:grid;gap:14px;max-height:min(60vh,520px);overflow:auto;
@@ -10377,6 +10379,19 @@ function applyState(data) {
   }
 
   /* ─────────── VPN ─────────── */
+  function vpnPingMatches(servers, results) {
+    if (!Array.isArray(results) || results.length !== servers.length) return false;
+    for (var i = 0; i < servers.length; i++) {
+      var server = servers[i] || {};
+      var result = results[i] || {};
+      if (result.index !== server.index || result.name !== server.name ||
+          result.type !== server.type) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function renderVpn(data) {
     State.vpn = data;
     var status = data.running
@@ -10405,7 +10420,7 @@ function applyState(data) {
       }
       el.vpnServer.value = exists ? previous : String(data.selected || 0);
     }
-    if (State.vpnPing && State.vpnPing.length !== servers.length) {
+    if (State.vpnPing && !vpnPingMatches(servers, State.vpnPing)) {
       State.vpnPing = null;
       renderVpnPing([]);
     } else if (State.vpnPing) {
@@ -10470,6 +10485,7 @@ function applyState(data) {
       var okCount = State.vpnPing.filter(function (item) { return item.ok; }).length;
       toast('VPN: ответили ' + okCount + ' из ' + State.vpnPing.length, 'ok');
     }).catch(function (err) {
+      State.vpnPing = null;
       el.vpnPingStatus.textContent = 'ошибка проверки';
       el.vpnPingList.hidden = false;
       el.vpnPingList.innerHTML = '<div class="seg-note">Не удалось проверить серверы</div>';
@@ -11412,7 +11428,7 @@ function applyState(data) {
     if (name === 'home' && typeof loadHomePinnedData === 'function') {
       loadHomePinnedData();
     }
-    if (typeof groupVisible === 'function' ? groupVisible('network') : name === 'network') startBtCardPoll();
+    if (typeof homeCardVisible === 'function' ? homeCardVisible('h-bt') : name === 'network') startBtCardPoll();
     else stopBtCardPoll();
     var activeTab = el.tabs.querySelector('.tab[aria-pressed="true"]');
     var mobileLabel = document.getElementById('mobileTabLabel');
@@ -11528,7 +11544,7 @@ function applyState(data) {
   function startBtCardPoll() {
     if (btCardTimer) return;
     btCardTimer = setInterval(function () {
-      if (!groupVisible('network') || document.hidden || State.btScanning) return;
+      if (!homeCardVisible('h-bt') || document.hidden || State.btScanning) return;
       loadBt();
     }, 4000);
   }
@@ -11571,7 +11587,7 @@ function applyState(data) {
         toast('Bluetooth обновлён', 'ok');
         // Соединение могло не удержаться: перепроверяем фактический статус.
         window.setTimeout(function () {
-          if (groupVisible('network')) loadBt();
+          if (homeCardVisible('h-bt')) loadBt();
         }, 2500);
       }).catch(function (err) {
         toast('Bluetooth: ' + err.message, 'bad');
@@ -15158,6 +15174,8 @@ function applyState(data) {
     }
 
     function moveCard(card, direction) {
+      // На главной порядок задают закреплённые карточки, а не DOM.
+      if (State.tab === 'home') return;
       var siblings = groupCards(card);
       var target = siblings[siblings.indexOf(card) + direction];
       if (!target) return;
@@ -15260,6 +15278,8 @@ function applyState(data) {
     }
 
     function beginPointerDrag(card, event) {
+      // На главной перетаскивание карточек не меняет видимый порядок.
+      if (State.tab === 'home') return;
       if (event.pointerType && event.pointerType !== 'mouse') return;
       if (event.button !== 0 || !event.target.closest || event.target.closest('.card-move, .card-resize')) return;
       event.preventDefault();
@@ -15724,7 +15744,6 @@ function applyState(data) {
       function (card) { return card.dataset.cardId; }).filter(Boolean);
     try { localStorage.setItem('mypult-cards', JSON.stringify(ids)); } catch (e) {}
   }
-
   /* ─────────── статус сервисов ─────────── */
   function applyStatusData(data) {
     State.services = data.services || data;
@@ -17118,19 +17137,14 @@ function applyState(data) {
     return label ? label.textContent.trim() : group;
   }
 
-  // Видна ли группа карточек на текущем экране. Нужна модулям, которые
-  // опрашивают данные только на своём разделе (например, Bluetooth).
-  function groupVisible(group) {
-    if (State.tab === group) return true;
-    if (State.tab !== 'home') return false;
-    var pinned = homePinnedList();
-    var cards = document.querySelectorAll(
-      'main.grid > .card[data-group="' + group + '"]');
-    for (var i = 0; i < cards.length; i++) {
-      if (isFixedHomeCard(cards[i])) return group === 'home';
-      if (pinned.indexOf(cards[i].dataset.cardId) >= 0) return true;
-    }
-    return false;
+  // Видна ли конкретная карточка сейчас. Нужна модулям, которые опрашивают
+  // данные только на своём разделе (например, Bluetooth).
+  function homeCardVisible(id) {
+    var card = homeCardById(id);
+    if (!card || card.hidden) return false;
+    if (isFixedHomeCard(card)) return State.tab === 'home';
+    if (State.tab === 'home') return homePinnedList().indexOf(id) >= 0;
+    return card.dataset.group === State.tab;
   }
 
   function updateHomePinButtons() {
@@ -17148,12 +17162,14 @@ function applyState(data) {
 
   function applyHomeVisibility(name) {
     var pinned = homePinnedList();
+    var hasPinned = false;
     Array.prototype.forEach.call(
       document.querySelectorAll('main.grid > .card'), function (card) {
         if (name === 'home') {
           var fixed = isFixedHomeCard(card);
           var index = pinned.indexOf(card.dataset.cardId);
           var visible = fixed || index >= 0;
+          if (index >= 0 && !card.hidden) hasPinned = true;
           card.classList.toggle('is-hidden', !visible);
           if (fixed) card.style.order = '0';
           else if (index >= 0) card.style.order = String(index + 1);
@@ -17163,6 +17179,8 @@ function applyState(data) {
           card.classList.toggle('is-hidden', card.dataset.group !== name);
         }
       });
+    if (name === 'home') document.body.classList.toggle('home-no-pins', !hasPinned);
+    else document.body.classList.remove('home-no-pins');
     updateHomePinButtons();
   }
 
@@ -17172,7 +17190,8 @@ function applyState(data) {
     homePinnedList().forEach(function (id) {
       var card = homeCardById(id);
       var group = card && card.dataset.group;
-      if (group && group !== 'home' && groups.indexOf(group) < 0) {
+      if (group && group !== 'home' && !card.hidden &&
+          groups.indexOf(group) < 0) {
         groups.push(group);
       }
     });
@@ -17190,7 +17209,7 @@ function applyState(data) {
       loadHomePinnedData();
       if (typeof startBtCardPoll === 'function' &&
           typeof stopBtCardPoll === 'function') {
-        if (groupVisible('network')) startBtCardPoll();
+        if (homeCardVisible('h-bt')) startBtCardPoll();
         else stopBtCardPoll();
       }
     } else {

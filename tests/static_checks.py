@@ -789,7 +789,7 @@ def test_home_pins():
           all(token in html for token in (
               "function initHomePins", "function toggleHomePin",
               "function applyHomeVisibility", "function loadHomePinnedData",
-              "function groupVisible")))
+              "function homeCardVisible")))
 
 
 def test_network_watch():

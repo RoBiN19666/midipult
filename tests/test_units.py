@@ -494,6 +494,16 @@ def test_vpn_ping():
               and [item["name"] for item in results] == ["A", "B"],
               str(results))
 
+        def slow_ping(server, timeout=2.5):
+            vpn.time.sleep(0.2)
+            return {"name": server.get("name"), "ok": True, "ms": 1}
+
+        vpn.ping_server = slow_ping
+        results = vpn.ping_servers([{"name": "slow"}], workers=1, deadline=0.05)
+        check("vpn: общий дедлайн не даёт ping зависнуть",
+              not results[0]["ok"] and "таймаут" in results[0]["error"],
+              str(results))
+
         vpn.running = lambda: (True, 123)
         vpn.load_settings = lambda: {
             "servers": [
@@ -505,6 +515,10 @@ def test_vpn_ping():
         vpn.start = lambda outbound: started.append(outbound) or 1
         check("vpn: после сети перезапускается выбранный сервер",
               vpn.restart_if_running() and started == [{"server": "b.example"}],
+              str(started))
+        started.clear()
+        check("vpn: выбранный сервер поднимается и без running-процесса",
+              vpn.start_selected() and started == [{"server": "b.example"}],
               str(started))
     finally:
         vpn.socket.create_connection = old_create
@@ -3058,7 +3072,7 @@ def test_dns_probe_and_skip():
 def test_network_wifi_recovery():
     old = (network.parse_status, network.address_info, network.list_networks,
            network.wpa, network.common.run, network.time.sleep,
-           network.gateway, network.ping_host, network.DHCPCD)
+           network.gateway, network.DHCPCD)
     calls = []
     try:
         network.parse_status = lambda: {"wpa_state": "DISCONNECTED"}
@@ -3070,7 +3084,6 @@ def test_network_wifi_recovery():
             calls.append(("run",) + tuple(command)) or (0, "", ""))
         network.time.sleep = lambda seconds: None
         network.gateway = lambda: "192.168.1.1"
-        network.ping_host = lambda host, timeout=2: False
         network.DHCPCD = __file__
 
         check("network: без Wi-Fi сеть не считается живой",
@@ -3099,20 +3112,26 @@ def test_network_wifi_recovery():
         network.parse_status = lambda: {
             "wpa_state": "COMPLETED", "ip_address": "192.168.1.2"}
         network.address_info = lambda: ("192.168.1.2", 24)
-        network.ping_host = lambda host, timeout=2: True
         check("network: Wi-Fi с IP и шлюзом считается живым",
               network.network_ok() is True)
 
         calls.clear()
-        network.ping_host = lambda host, timeout=2: False
+        network.gateway = lambda: None
         result = network.recover_wifi(1)
-        check("network: при потерянном шлюзе обновляется DHCP",
+        check("network: без маршрута по умолчанию обновляется DHCP",
               result["action"] == "dhcp-renew"
               and ("run", network.DHCPCD, "-n", "wlan0") in calls, str(calls))
     finally:
         (network.parse_status, network.address_info, network.list_networks,
          network.wpa, network.common.run, network.time.sleep,
-         network.gateway, network.ping_host, network.DHCPCD) = old
+         network.gateway, network.DHCPCD) = old
+
+
+def test_network_watch_policy():
+    delays = [state_daemon.netwatch_retry_delay(i)
+              for i in (1, 2, 3, 4, 5, 6, 20)]
+    check("netwatch: паузы растут и ограничены 15 минутами",
+          delays == [180, 180, 300, 600, 900, 900, 900], str(delays))
 
 
 def test_display_clock_timezone():
@@ -3242,6 +3261,7 @@ def main():
         test_files_security_guard,
         test_dns_probe_and_skip,
         test_network_wifi_recovery,
+        test_network_watch_policy,
     ):
         try:
             test()

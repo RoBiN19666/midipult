@@ -170,6 +170,8 @@
   background:rgba(52,211,153,.13);
 }
 .home-pin-tools{width:100%}
+body[data-tab="home"] .card-move button:not(.card-pin){display:none}
+body[data-tab="home"].home-no-pins .c-home-model{grid-column:span 12}
 .home-pins-hint{margin:0 0 10px;line-height:1.45}
 .home-pins-list{
   display:grid;gap:14px;max-height:min(60vh,520px);overflow:auto;

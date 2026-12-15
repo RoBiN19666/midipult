@@ -1,4 +1,17 @@
   /* ─────────── VPN ─────────── */
+  function vpnPingMatches(servers, results) {
+    if (!Array.isArray(results) || results.length !== servers.length) return false;
+    for (var i = 0; i < servers.length; i++) {
+      var server = servers[i] || {};
+      var result = results[i] || {};
+      if (result.index !== server.index || result.name !== server.name ||
+          result.type !== server.type) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function renderVpn(data) {
     State.vpn = data;
     var status = data.running
@@ -27,7 +40,7 @@
       }
       el.vpnServer.value = exists ? previous : String(data.selected || 0);
     }
-    if (State.vpnPing && State.vpnPing.length !== servers.length) {
+    if (State.vpnPing && !vpnPingMatches(servers, State.vpnPing)) {
       State.vpnPing = null;
       renderVpnPing([]);
     } else if (State.vpnPing) {
@@ -92,6 +105,7 @@
       var okCount = State.vpnPing.filter(function (item) { return item.ok; }).length;
       toast('VPN: ответили ' + okCount + ' из ' + State.vpnPing.length, 'ok');
     }).catch(function (err) {
+      State.vpnPing = null;
       el.vpnPingStatus.textContent = 'ошибка проверки';
       el.vpnPingList.hidden = false;
       el.vpnPingList.innerHTML = '<div class="seg-note">Не удалось проверить серверы</div>';
