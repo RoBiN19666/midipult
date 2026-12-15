@@ -164,10 +164,10 @@
 .home-extra-line b{color:var(--text);font-weight:600;text-align:right;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-extra-empty{font-size:12px;color:var(--muted);padding:8px 0}
-.card-move .card-pin{font-size:13px;line-height:1;filter:grayscale(.35)}
+.card-move .card-pin{font-size:15px;line-height:1}
 .card-move .card-pin[aria-pressed="true"]{
   color:#7ef3c7;border-color:rgba(52,211,153,.38);
-  background:rgba(52,211,153,.13);filter:none;
+  background:rgba(52,211,153,.13);
 }
 .home-pin-tools{width:100%}
 .home-pins-hint{margin:0 0 10px;line-height:1.45}

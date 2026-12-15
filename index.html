@@ -1814,10 +1814,10 @@ body.booting main.grid,body.booting .tabs,body.booting footer{visibility:hidden}
 .home-extra-line b{color:var(--text);font-weight:600;text-align:right;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-extra-empty{font-size:12px;color:var(--muted);padding:8px 0}
-.card-move .card-pin{font-size:13px;line-height:1;filter:grayscale(.35)}
+.card-move .card-pin{font-size:15px;line-height:1}
 .card-move .card-pin[aria-pressed="true"]{
   color:#7ef3c7;border-color:rgba(52,211,153,.38);
-  background:rgba(52,211,153,.13);filter:none;
+  background:rgba(52,211,153,.13);
 }
 .home-pin-tools{width:100%}
 .home-pins-hint{margin:0 0 10px;line-height:1.45}
@@ -17140,6 +17140,7 @@ function applyState(data) {
         var card = button.closest('.card');
         var on = !!card && pinned.indexOf(card.dataset.cardId) >= 0;
         button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        button.textContent = on ? '★' : '☆';
         button.title = on ? 'Убрать с главной' : 'Закрепить на главной';
         button.setAttribute('aria-label', button.title);
       });
@@ -17253,7 +17254,7 @@ function applyState(data) {
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'card-pin';
-        button.textContent = '📌';
+        button.textContent = '☆';
         button.title = 'Закрепить на главной';
         button.setAttribute('aria-label', 'Закрепить на главной');
         button.addEventListener('click', function (event) {

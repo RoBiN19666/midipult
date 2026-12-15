@@ -69,6 +69,7 @@
         var card = button.closest('.card');
         var on = !!card && pinned.indexOf(card.dataset.cardId) >= 0;
         button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        button.textContent = on ? '★' : '☆';
         button.title = on ? 'Убрать с главной' : 'Закрепить на главной';
         button.setAttribute('aria-label', button.title);
       });
@@ -182,7 +183,7 @@
         var button = document.createElement('button');
         button.type = 'button';
         button.className = 'card-pin';
-        button.textContent = '📌';
+        button.textContent = '☆';
         button.title = 'Закрепить на главной';
         button.setAttribute('aria-label', 'Закрепить на главной');
         button.addEventListener('click', function (event) {
