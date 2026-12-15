@@ -39,7 +39,7 @@
     }
     if (el.updAutoNote) {
       el.updAutoNote.textContent = !autoAllowed
-        ? 'только на стабильном канале'
+        ? 'недоступно на бете'
         : (data && data.auto_update ? 'включено · только стабильные релизы' : 'выключено');
     }
     var current = (data && data.current) || State.version || '—';

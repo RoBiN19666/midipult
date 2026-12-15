@@ -4040,7 +4040,7 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
     </div>
     <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
       <label class="llm-toggle"><input type="checkbox" id="updAuto">
-        <span>Автообновление (только стабильный канал)</span></label>
+        <span>Автообновление</span></label>
       <span class="seg-note" id="updAutoNote">выключено</span>
     </div>
     <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px">
@@ -16060,7 +16060,7 @@ function applyState(data) {
     }
     if (el.updAutoNote) {
       el.updAutoNote.textContent = !autoAllowed
-        ? 'только на стабильном канале'
+        ? 'недоступно на бете'
         : (data && data.auto_update ? 'включено · только стабильные релизы' : 'выключено');
     }
     var current = (data && data.current) || State.version || '—';
