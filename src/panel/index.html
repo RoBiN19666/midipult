@@ -127,6 +127,9 @@
       <button type="button" class="station-color" data-station-color="yellow" title="Жёлтый" aria-label="Жёлтый" style="--sw:#c99a1e" aria-pressed="false"></button>
     </div>
     <div class="station-hint">Потяните, чтобы повернуть · двойной клик — сброс · 3D: lolfeke, CC BY 4.0</div>
+    <div class="row home-pin-tools" style="margin-top:8px;justify-content:center">
+      <button type="button" class="btn sm ghost" id="btnHomePins">Пункты на главной</button>
+    </div>
   </section>
 
   <section class="card c-home-side" data-group="home" aria-labelledby="h-home-now">
@@ -829,6 +832,12 @@
       </label>
       <label class="llm-toggle"><input type="checkbox" id="vpnAutostart"><span>Включать при загрузке</span></label>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn sm ghost" id="btnVpnPing" type="button"
+              title="TCP-проверка доступности серверов">Проверить пинг</button>
+      <span class="seg-note" id="vpnPingStatus" aria-live="polite"></span>
+    </div>
+    <div class="vpn-ping-list" id="vpnPingList" hidden></div>
     <pre class="log" id="vpnLog" hidden></pre>
   </section>
 
@@ -1658,6 +1667,15 @@
     <button class="btn sm ghost" id="btnUpdateDlgNo">Отмена</button>
     <button class="btn sm primary" id="btnUpdateDlgYes">Обновить</button>
   </div>
+</dialog>
+
+<dialog id="homePinsDlg" aria-labelledby="homePinsTitle">
+  <div class="dlg-head">
+    <h3 id="homePinsTitle">Пункты на главной</h3>
+    <button class="btn sm ghost" id="btnHomePinsClose" type="button">Готово</button>
+  </div>
+  <p class="seg-note home-pins-hint">3D-модель остаётся на главной всегда. Отмечайте карточки из других разделов — они появятся под ней.</p>
+  <div class="home-pins-list" id="homePinsList"></div>
 </dialog>
 
 <dialog id="chatRenameDlg" class="confirm-dlg" aria-labelledby="chatRenameTitle">

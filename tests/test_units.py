@@ -443,6 +443,77 @@ def test_vpn_parsing():
     check("vpn: final на proxy", config["route"]["final"] == "proxy")
 
 
+def test_vpn_ping():
+    old_create = vpn.socket.create_connection
+    old_ping = vpn.ping_server
+    old_running = vpn.running
+    old_load = vpn.load_settings
+    old_start = vpn.start
+    calls = []
+    started = []
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_create(address, timeout=None):
+        calls.append((address, timeout))
+        if address[0] == "bad.invalid":
+            raise OSError("имя не найдено")
+        return FakeConnection()
+
+    try:
+        vpn.socket.create_connection = fake_create
+        good = vpn.ping_server({
+            "index": 0, "name": "A",
+            "outbound": {"server": "a.example", "server_port": 8443,
+                         "type": "vless"},
+        })
+        bad = vpn.ping_server({
+            "name": "B",
+            "outbound": {"server": "bad.invalid", "server_port": 443,
+                         "type": "vless"},
+        })
+        check("vpn: ping успешного TCP-сервера", good["ok"] and good["ms"] >= 1,
+              str(good))
+        check("vpn: ping проверяет нужный host:port",
+              calls[0] == (("a.example", 8443), 2.5), str(calls[:1]))
+        check("vpn: ping недоступного сервера — ошибка",
+              not bad["ok"] and "не найдено" in str(bad["error"]), str(bad))
+
+        vpn.ping_server = lambda server, timeout=2.5: {
+            "index": server.get("index"), "name": server.get("name"),
+            "ok": True, "ms": 5, "error": None,
+        }
+        results = vpn.ping_servers([{"name": "A"}, {"name": "B"}])
+        check("vpn: ping всех серверов сохраняет порядок",
+              [item["index"] for item in results] == [0, 1]
+              and [item["name"] for item in results] == ["A", "B"],
+              str(results))
+
+        vpn.running = lambda: (True, 123)
+        vpn.load_settings = lambda: {
+            "servers": [
+                {"name": "A", "outbound": {"server": "a.example"}},
+                {"name": "B", "outbound": {"server": "b.example"}},
+            ],
+            "selected": 1,
+        }
+        vpn.start = lambda outbound: started.append(outbound) or 1
+        check("vpn: после сети перезапускается выбранный сервер",
+              vpn.restart_if_running() and started == [{"server": "b.example"}],
+              str(started))
+    finally:
+        vpn.socket.create_connection = old_create
+        vpn.ping_server = old_ping
+        vpn.running = old_running
+        vpn.load_settings = old_load
+        vpn.start = old_start
+
+
 def test_glagol_device_selection():
     import json
     import tempfile
@@ -2984,6 +3055,66 @@ def test_dns_probe_and_skip():
         network.dns_probe, network.dns_servers = old
 
 
+def test_network_wifi_recovery():
+    old = (network.parse_status, network.address_info, network.list_networks,
+           network.wpa, network.common.run, network.time.sleep,
+           network.gateway, network.ping_host, network.DHCPCD)
+    calls = []
+    try:
+        network.parse_status = lambda: {"wpa_state": "DISCONNECTED"}
+        network.address_info = lambda: (None, None)
+        network.list_networks = lambda: [{"id": 1, "ssid": "home"}]
+        network.wpa = lambda *args, timeout=12: (
+            calls.append(("wpa",) + args) or (0, "", ""))
+        network.common.run = lambda command, timeout=12: (
+            calls.append(("run",) + tuple(command)) or (0, "", ""))
+        network.time.sleep = lambda seconds: None
+        network.gateway = lambda: "192.168.1.1"
+        network.ping_host = lambda host, timeout=2: False
+        network.DHCPCD = __file__
+
+        check("network: без Wi-Fi сеть не считается живой",
+              network.network_ok() is False)
+        result = network.recover_wifi(1)
+        check("network: первый шаг переподключает Wi-Fi",
+              result["action"] == "reassociate"
+              and ("wpa", "reassociate") in calls
+              and ("wpa", "scan") in calls, str(calls))
+
+        calls.clear()
+        result = network.recover_wifi(2)
+        check("network: второй шаг перезапускает интерфейс",
+              result["action"] == "interface-reset"
+              and ("run", "/sbin/ip", "link", "set", "wlan0", "down") in calls
+              and ("run", "/sbin/ip", "link", "set", "wlan0", "up") in calls
+              and ("wpa", "reconfigure") in calls, str(calls))
+
+        calls.clear()
+        result = network.recover_wifi(3)
+        check("network: третий шаг перезапускает S40wifi",
+              result["action"] == "wifi-restart"
+              and ("run", "/bin/sh", network.WIFI_INIT, "restart") in calls,
+              str(calls))
+
+        network.parse_status = lambda: {
+            "wpa_state": "COMPLETED", "ip_address": "192.168.1.2"}
+        network.address_info = lambda: ("192.168.1.2", 24)
+        network.ping_host = lambda host, timeout=2: True
+        check("network: Wi-Fi с IP и шлюзом считается живым",
+              network.network_ok() is True)
+
+        calls.clear()
+        network.ping_host = lambda host, timeout=2: False
+        result = network.recover_wifi(1)
+        check("network: при потерянном шлюзе обновляется DHCP",
+              result["action"] == "dhcp-renew"
+              and ("run", network.DHCPCD, "-n", "wlan0") in calls, str(calls))
+    finally:
+        (network.parse_status, network.address_info, network.list_networks,
+         network.wpa, network.common.run, network.time.sleep,
+         network.gateway, network.ping_host, network.DHCPCD) = old
+
+
 def test_display_clock_timezone():
     from datetime import datetime, timezone
     moment = datetime(2026, 1, 1, 20, 0, tzinfo=timezone.utc)
@@ -3083,6 +3214,7 @@ def main():
         test_update_assets,
         test_state_player_fresh,
         test_vpn_parsing,
+        test_vpn_ping,
         test_discovery_payload,
         test_update_release_filter,
         test_update_beta_channel,
@@ -3109,6 +3241,7 @@ def main():
         test_update_dns_hint,
         test_files_security_guard,
         test_dns_probe_and_skip,
+        test_network_wifi_recovery,
     ):
         try:
             test()

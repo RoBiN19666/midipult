@@ -173,6 +173,7 @@ def test_js_syntax():
 
 def test_vpn_toggle():
     html = read(os.path.join(ROOT, "index.html"))
+    vpn_py = read(os.path.join(ROOT, "cgi-bin", "vpn.py"))
     check("VPN: один тумблер вместо двух кнопок",
           'id="btnVpnToggle"' in html
           and 'id="btnVpnStart"' not in html
@@ -181,6 +182,10 @@ def test_vpn_toggle():
           all(text in html for text in ("Включить", "Выключить", "Включаю…", "Выключаю…")))
     check("VPN: подписка, сервер и автозапуск не задеты",
           all(token in html for token in ('id="vpnUrl"', 'id="vpnServer"', 'id="vpnAutostart"')))
+    check("VPN: кнопка проверки пингом и список результатов",
+          'id="btnVpnPing"' in html and 'id="vpnPingList"' in html
+          and "function pingVpn" in html
+          and "def ping_servers" in vpn_py)
 
 
 def test_custom_select():
@@ -774,6 +779,32 @@ def test_voice_mic_mode():
           "по умолчанию на всех моделях" in readme)
 
 
+def test_home_pins():
+    html = read(os.path.join(ROOT, "index.html"))
+    check("главная: только 3D-модель закреплена постоянно",
+          'homePinsDlg' in html and 'id="btnHomePins"' in html
+          and "HOME_FIXED_CLASS = 'c-home-model'" in html
+          and "HOME_DEFAULT_PINS = ['h-home-now']" in html)
+    check("главная: карточки можно закреплять и убирать",
+          all(token in html for token in (
+              "function initHomePins", "function toggleHomePin",
+              "function applyHomeVisibility", "function loadHomePinnedData",
+              "function groupVisible")))
+
+
+def test_network_watch():
+    network_py = read(os.path.join(ROOT, "cgi-bin", "network.py"))
+    daemon_py = read(os.path.join(ROOT, "service", "state_daemon.py"))
+    vpn_py = read(os.path.join(ROOT, "cgi-bin", "vpn.py"))
+    check("сеть: сторож Wi-Fi в state daemon",
+          "def network_ok" in network_py and "def recover_wifi" in network_py
+          and "network_watch_loop" in daemon_py
+          and "network.network_ok()" in daemon_py)
+    check("сеть: VPN перезапускается после восстановления Wi-Fi",
+          "def restart_if_running" in vpn_py
+          and "vpn.restart_if_running()" in daemon_py)
+
+
 def main():
     for test in (
         test_encoding,
@@ -803,6 +834,8 @@ def main():
         test_security_files_guard,
         test_luna_yam_guard,
         test_dns_probe_hardening,
+        test_home_pins,
+        test_network_watch,
         test_voice_mic_mode,
     ):
         try:

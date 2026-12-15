@@ -487,6 +487,7 @@
     /* VPN */
     el.btnVpnSave.addEventListener('click', saveVpn);
     el.btnVpnToggle.addEventListener('click', toggleVpn);
+    if (el.btnVpnPing) el.btnVpnPing.addEventListener('click', pingVpn);
     el.vpnUrl.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter') {
         ev.preventDefault();
@@ -853,4 +854,3 @@
       if (!document.hidden) refreshStatus();
     });
   }
-

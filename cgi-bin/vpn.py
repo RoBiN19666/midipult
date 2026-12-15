@@ -15,12 +15,14 @@ sing-box качается один раз с GitHub в /data/mypult/bin. Кон�
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -442,6 +444,75 @@ def resolve_server(outbound):
     return outbound
 
 
+def ping_server(server, timeout=2.5):
+    """Проверить TCP-доступность сервера: резолв, соединение и задержка.
+
+    ICMP часто закрыт у VPN-хостов, поэтому для списка подписки полезнее
+    TCP-проверка того же host:port, к которому затем подключается sing-box.
+    """
+    outbound = server.get("outbound") or {}
+    host = str(outbound.get("server") or "").strip()
+    port = common.to_int(outbound.get("server_port"), default=443, lo=1, hi=65535)
+    result = {
+        "index": server.get("index"),
+        "name": server.get("name") or host or "сервер",
+        "type": outbound.get("type"),
+        "ok": False,
+        "ms": None,
+        "error": None,
+    }
+    if not host:
+        result["error"] = "нет адреса"
+        return result
+    started = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            elapsed = time.monotonic() - started
+        result["ok"] = True
+        result["ms"] = max(1, int(round(elapsed * 1000)))
+    except socket.timeout:
+        result["error"] = "таймаут"
+    except OSError as exc:
+        result["error"] = str(exc)[:120] or "нет ответа"
+    return result
+
+
+def ping_servers(servers, timeout=2.5, workers=12):
+    """Проверить все серверы подписки параллельно, сохранив их порядок."""
+    items = list(enumerate(servers or []))
+    if not items:
+        return []
+
+    def check(pair):
+        index, server = pair
+        data = dict(server) if isinstance(server, dict) else {}
+        data["index"] = index
+        return ping_server(data, timeout=timeout)
+
+    limit = max(1, min(int(workers or 1), len(items)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=limit) as pool:
+        return list(pool.map(check, items))
+
+
+def restart_if_running():
+    """Перезапустить активный туннель на выбранном сервере после сети.
+
+    Нужен сторожу Wi-Fi: после долгого отсутствия сети sing-box может
+    сохранить старые маршруты tun0. Возвращает False, если VPN был выключен.
+    """
+    alive, _ = running()
+    if not alive:
+        return False
+    settings = load_settings()
+    servers = settings.get("servers") or []
+    if not servers:
+        return False
+    index = common.to_int(settings.get("selected"), default=0,
+                          lo=0, hi=len(servers) - 1)
+    start(servers[index]["outbound"])
+    return True
+
+
 def start(outbound):
     stop()
     os.makedirs(VPN_DIR, exist_ok=True)
@@ -559,6 +630,27 @@ def main():
     if common.truthy(data.get("stop")):
         stop()
         common.ok(running=False)
+        return
+
+    if data.get("action") == "ping" or common.truthy(data.get("ping")):
+        settings = load_settings()
+        servers = settings.get("servers") or []
+        if not servers:
+            common.fail(400, "Сначала сохраните подписку")
+            return
+        try:
+            if data.get("index") is not None:
+                index = common.to_int(data.get("index"), default=0,
+                                      lo=0, hi=len(servers) - 1)
+                server = dict(servers[index])
+                server["index"] = index
+                results = [ping_server(server)]
+            else:
+                results = ping_servers(servers)
+        except Exception as exc:  # noqa: BLE001
+            common.fail(500, "Проверка серверов не удалась: %s" % exc)
+            return
+        common.respond(200, {"ok": True, "servers": results})
         return
 
     if "autostart" in data:

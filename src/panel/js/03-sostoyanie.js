@@ -92,6 +92,8 @@
     llm: null,
     vpn: null,
     vpnBusy: null,
+    vpnPing: null,
+    vpnPingBusy: false,
     voice: null,
     radio: null,
     bt: null,
@@ -156,4 +158,3 @@
 
   var el = {};
   var ringDots = [];
-

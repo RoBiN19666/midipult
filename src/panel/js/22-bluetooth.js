@@ -86,7 +86,7 @@
   function startBtCardPoll() {
     if (btCardTimer) return;
     btCardTimer = setInterval(function () {
-      if (State.tab !== 'network' || document.hidden || State.btScanning) return;
+      if (!groupVisible('network') || document.hidden || State.btScanning) return;
       loadBt();
     }, 4000);
   }
@@ -129,11 +129,10 @@
         toast('Bluetooth обновлён', 'ok');
         // Соединение могло не удержаться: перепроверяем фактический статус.
         window.setTimeout(function () {
-          if (State.tab === 'network') loadBt();
+          if (groupVisible('network')) loadBt();
         }, 2500);
       }).catch(function (err) {
         toast('Bluetooth: ' + err.message, 'bad');
       });
     });
   }
-

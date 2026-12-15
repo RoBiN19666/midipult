@@ -303,16 +303,23 @@
   function showTab(name, save) {
     if (TABS.indexOf(name) < 0) name = 'display';
     document.body.dataset.tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll('.card[data-group]'), function (card) {
-      card.classList.toggle('is-hidden', card.dataset.group !== name);
-    });
+    if (typeof applyHomeVisibility === 'function') {
+      applyHomeVisibility(name);
+    } else {
+      Array.prototype.forEach.call(document.querySelectorAll('.card[data-group]'), function (card) {
+        card.classList.toggle('is-hidden', card.dataset.group !== name);
+      });
+    }
     Array.prototype.forEach.call(el.tabs.children, function (btn) {
       btn.classList.remove('is-peek');
       btn.setAttribute('aria-pressed', String(btn.dataset.tab === name));
     });
     State.tab = name;
     loadTabData(name);
-    if (name === 'network') startBtCardPoll();
+    if (name === 'home' && typeof loadHomePinnedData === 'function') {
+      loadHomePinnedData();
+    }
+    if (typeof groupVisible === 'function' ? groupVisible('network') : name === 'network') startBtCardPoll();
     else stopBtCardPoll();
     var activeTab = el.tabs.querySelector('.tab[aria-pressed="true"]');
     var mobileLabel = document.getElementById('mobileTabLabel');
@@ -340,4 +347,3 @@
     }
     if (history.replaceState) history.replaceState(null, '', '#' + name);
   }
-

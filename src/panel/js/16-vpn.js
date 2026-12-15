@@ -27,6 +27,80 @@
       }
       el.vpnServer.value = exists ? previous : String(data.selected || 0);
     }
+    if (State.vpnPing && State.vpnPing.length !== servers.length) {
+      State.vpnPing = null;
+      renderVpnPing([]);
+    } else if (State.vpnPing) {
+      renderVpnPing(State.vpnPing);
+    }
+    if (el.btnVpnPing) el.btnVpnPing.disabled = !servers.length || State.vpnPingBusy;
+  }
+
+  function renderVpnPing(items) {
+    var list = el.vpnPingList;
+    var note = el.vpnPingStatus;
+    if (!list) return;
+    items = items || [];
+    if (!items.length) {
+      list.hidden = true;
+      list.innerHTML = '';
+      if (note) note.textContent = '';
+      return;
+    }
+    list.hidden = false;
+    list.innerHTML = '';
+    var okCount = 0;
+    items.forEach(function (item) {
+      if (item.ok) okCount += 1;
+      var row = document.createElement('div');
+      row.className = 'vpn-ping-item ' + (item.ok ? 'ok' : 'bad');
+      var name = document.createElement('span');
+      name.className = 'vpn-ping-name';
+      name.textContent = (item.name || 'сервер') +
+        (item.type ? ' · ' + item.type : '');
+      var result = document.createElement('b');
+      result.className = 'vpn-ping-result';
+      result.textContent = item.ok
+        ? (item.ms + ' мс')
+        : (item.error || 'нет ответа');
+      row.appendChild(name);
+      row.appendChild(result);
+      list.appendChild(row);
+    });
+    if (note) {
+      note.textContent = 'ответили ' + okCount + ' из ' + items.length + ' · TCP';
+    }
+  }
+
+  function pingVpn() {
+    var button = el.btnVpnPing;
+    if (!button || State.vpnPingBusy) return;
+    var servers = (State.vpn && State.vpn.servers) || [];
+    if (!servers.length) {
+      toast('Сначала сохраните подписку', 'warn');
+      return;
+    }
+    State.vpnPingBusy = true;
+    button.disabled = true;
+    button.classList.add('is-busy');
+    el.vpnPingStatus.textContent = 'проверяю ' + servers.length + ' серверов…';
+    el.vpnPingList.hidden = false;
+    el.vpnPingList.innerHTML = '<div class="seg-note">Идёт проверка доступности…</div>';
+    return cgi('vpn.py', { action: 'ping' }, { timeout: 60000 }).then(function (data) {
+      State.vpnPing = data.servers || [];
+      renderVpnPing(State.vpnPing);
+      var okCount = State.vpnPing.filter(function (item) { return item.ok; }).length;
+      toast('VPN: ответили ' + okCount + ' из ' + State.vpnPing.length, 'ok');
+    }).catch(function (err) {
+      el.vpnPingStatus.textContent = 'ошибка проверки';
+      el.vpnPingList.hidden = false;
+      el.vpnPingList.innerHTML = '<div class="seg-note">Не удалось проверить серверы</div>';
+      toast('VPN: ' + err.message, 'bad');
+    }).then(function () {
+      State.vpnPingBusy = false;
+      button.disabled = false;
+      button.classList.remove('is-busy');
+    });
   }
 
   function loadVpn() {
@@ -43,6 +117,8 @@
       return cgi('vpn.py', { url: url }, { timeout: 90000 }).then(function (data) {
         toast('Подписка: ' + data.servers.length + ' серверов', 'ok');
         el.vpnUrl.value = '';
+        State.vpnPing = null;
+        renderVpnPing([]);
         return loadVpn();
       }).catch(function (err) {
         el.vpnStatus.textContent = 'ошибка подписки';
@@ -110,4 +186,3 @@
       renderVpnButton();
     });
   }
-

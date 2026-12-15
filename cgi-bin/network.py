@@ -28,6 +28,9 @@ import common  # noqa: E402
 WPA = "/usr/sbin/wpa_cli"
 IFACE = "wlan0"
 INIT = "/etc/init.d/S70unbound"
+WIFI_INIT = "/etc/init.d/S40wifi"
+DHCP_INIT = "/etc/init.d/S41dhcpcd"
+DHCPCD = "/sbin/dhcpcd"
 UNBOUND_BIN = "/usr/sbin/unbound"
 PIDFILE = "/var/run/unbound.pid"
 UNBOUND = "/etc/unbound/unbound.conf"
@@ -73,8 +76,16 @@ def list_networks():
 
 def gateway():
     code, out, _ = common.run(["/sbin/ip", "route"], timeout=6)
-    match = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", out or "")
-    return match.group(1) if match else None
+    first = None
+    for line in (out or "").splitlines():
+        match = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", line)
+        if not match:
+            continue
+        if first is None:
+            first = match.group(1)
+        if ("dev %s" % IFACE) in line:
+            return match.group(1)
+    return first
 
 
 def address_info():
@@ -306,6 +317,105 @@ def status():
         "resolv": resolv_nameservers(),
         "saved": list_networks(),
     }
+
+
+def ping_host(host, timeout=2):
+    """Короткий ICMP-пинг для проверки шлюза (BusyBox ping)."""
+    if not host:
+        return False
+    try:
+        code, _, _ = common.run(
+            ["/bin/ping", "-c", "1", "-W", str(max(1, int(timeout))), str(host)],
+            timeout=timeout + 3)
+        return code == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def network_ok():
+    """Wi-Fi ассоциирован, есть IP и отвечает шлюз.
+
+    Проверять внешний интернет здесь не нужно: при проблеме именно
+    с подключением к точке доступа шлюз (и ping до него) не отвечает.
+    """
+    try:
+        data = parse_status()
+        if data.get("wpa_state") != "COMPLETED":
+            return False
+        if not (data.get("ip_address") or address_info()[0]):
+            return False
+        gw = gateway()
+        return bool(gw) and ping_host(gw, 2)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def dhcp_renew():
+    """Обновить аренду DHCP без перезагрузки: сначала dhcpcd -n, потом init."""
+    if os.path.exists(DHCPCD):
+        code, out, err = common.run([DHCPCD, "-n", IFACE], timeout=15)
+        detail = ((out or "") + (err or "")).strip().replace("\n", " ")[:160]
+        if code == 0:
+            return {"action": "dhcp-renew", "code": code, "detail": detail}
+    code, out, err = common.run(["/bin/sh", DHCP_INIT, "restart"], timeout=25)
+    detail = ((out or "") + (err or "")).strip().replace("\n", " ")[:160]
+    return {"action": "dhcp-restart", "code": code, "detail": detail}
+
+
+def recover_wifi(level=1):
+    """Одна ступень самовосстановления Wi-Fi.
+
+    1 — пересканировать и переподключиться без сброса драйвера;
+    2 — поднять/опустить интерфейс и перечитать конфиг;
+    3 — перезапустить штатный S40wifi (последнее средство).
+    """
+    level = common.to_int(level, default=1, lo=1, hi=3)
+    try:
+        data = parse_status()
+    except Exception:  # noqa: BLE001
+        data = {}
+    ip = data.get("ip_address") or address_info()[0]
+    gw = gateway()
+    connected = data.get("wpa_state") == "COMPLETED"
+    if connected and ip and gw and ping_host(gw, 2):
+        return {"action": "none", "level": level}
+    if connected and level == 1:
+        result = dhcp_renew()
+        result.update({"level": level})
+        return result
+    if connected and level == 2:
+        common.run(["/sbin/ip", "link", "set", IFACE, "down"], timeout=6)
+        time.sleep(1)
+        common.run(["/sbin/ip", "link", "set", IFACE, "up"], timeout=6)
+        time.sleep(1)
+        wpa("reconfigure")
+        wpa("reassociate")
+        return {"action": "interface-reset", "level": level}
+
+    if level == 1:
+        sid = data.get("id")
+        if not sid:
+            saved = list_networks()
+            if saved:
+                sid = saved[0]["id"]
+        if sid:
+            wpa("enable_network", str(sid))
+        wpa("scan")
+        wpa("reassociate")
+        return {"action": "reassociate", "level": level}
+
+    if level == 2:
+        common.run(["/sbin/ip", "link", "set", IFACE, "down"], timeout=6)
+        time.sleep(1)
+        common.run(["/sbin/ip", "link", "set", IFACE, "up"], timeout=6)
+        time.sleep(1)
+        wpa("reconfigure")
+        wpa("reassociate")
+        return {"action": "interface-reset", "level": level}
+
+    code, out, err = common.run(["/bin/sh", WIFI_INIT, "restart"], timeout=35)
+    detail = ((out or "") + (err or "")).strip().replace("\n", " ")[:160]
+    return {"action": "wifi-restart", "level": level, "code": code, "detail": detail}
 
 
 def scan():

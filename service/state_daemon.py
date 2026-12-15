@@ -27,10 +27,12 @@ sys.path.insert(0, "/data/myweb/cgi-bin")
 import common  # noqa: E402
 import display  # noqa: E402
 import glagol  # noqa: E402
+import network  # noqa: E402
 import player  # noqa: E402
 import sounds  # noqa: E402
 import status  # noqa: E402
 import system  # noqa: E402
+import vpn  # noqa: E402
 
 try:
     import discovery  # noqa: E402
@@ -272,6 +274,63 @@ def sounds_loop():
         time.sleep(30)
 
 
+def network_watch_loop():
+    """Сторож Wi-Fi: после долгой потери сети сам переподключает колонку.
+
+    Не трогает сеть, пока она жива. Если Wi-Fi ассоциирован, но нет IP или
+    шлюза — обновляет DHCP; если это не помогло, перезапускает интерфейс и
+    в крайнем случае штатный S40wifi. После восстановления сети перезапускает
+    активный VPN, чтобы sing-box не держал старые маршруты tun0.
+    """
+    time.sleep(180)
+    down_checks = 0
+    level = 0
+    next_attempt = 0.0
+    recovering = False
+    while True:
+        try:
+            ok = network.network_ok()
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            print(time.strftime("%H:%M:%S"), "netwatch: проверка:", exc, flush=True)
+        now = time.monotonic()
+        if ok:
+            if down_checks:
+                print(time.strftime("%H:%M:%S"), "netwatch: сеть восстановлена",
+                      flush=True)
+            if recovering:
+                try:
+                    if vpn.restart_if_running():
+                        print(time.strftime("%H:%M:%S"),
+                              "netwatch: VPN перезапущен после восстановления сети",
+                              flush=True)
+                except Exception as exc:  # noqa: BLE001
+                    print(time.strftime("%H:%M:%S"),
+                          "netwatch: перезапуск VPN не удался:", exc, flush=True)
+            down_checks = 0
+            level = 0
+            next_attempt = 0.0
+            recovering = False
+        else:
+            down_checks += 1
+            # Два сбоя подряд: не дёргаем сеть из-за одного кратковременного
+            # таймаута. Дальше — попытки с возрастающей силой воздействия.
+            if down_checks >= 2 and now >= next_attempt:
+                level = min(3, level + 1)
+                try:
+                    result = network.recover_wifi(level)
+                except Exception as exc:  # noqa: BLE001
+                    result = {"action": "error", "detail": str(exc)[:160]}
+                print(time.strftime("%H:%M:%S"),
+                      "netwatch: сеть недоступна, шаг %d: %s"
+                      % (level, result.get("action")), flush=True)
+                recovering = True
+                # Первые шаги повторяем через 3 минуты, перезапуск Wi-Fi —
+                # не чаще раза в 5 минут, чтобы не рвать соединение часто.
+                next_attempt = now + (180 if level < 3 else 300)
+        time.sleep(60)
+
+
 CLOCK_MODES = ("wave", "pulse", "rainbow", "snake", "scan", "sparkle", "sunrise", "off")
 
 
@@ -504,6 +563,7 @@ def main():
     threading.Thread(target=system_loop, daemon=True).start()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=sounds_loop, daemon=True).start()
+    threading.Thread(target=network_watch_loop, daemon=True).start()
     CLOCK.start()
     if discovery is not None:
         try:

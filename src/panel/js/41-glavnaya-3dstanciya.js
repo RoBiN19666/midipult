@@ -1383,6 +1383,8 @@
       'llmLocation', 'llmTimezone', 'llmTimezoneList', 'llmContextStatus', 'btnLlmContext',
       'llmAnswer', 'llmMeta',
       'vpnUrl', 'btnVpnSave', 'btnVpnToggle', 'vpnStatus', 'vpnServer', 'vpnLog', 'vpnAutostart',
+      'btnVpnPing', 'vpnPingStatus', 'vpnPingList',
+      'btnHomePins', 'homePinsDlg', 'btnHomePinsClose', 'homePinsList',
       'btnVoiceDaemon', 'voiceDaemonStatus', 'voiceIdleMode', 'voiceIdleNote',
     'voiceMicMode', 'voiceMicNote', 'voicePanel',
       'voiceMusicVoice', 'voiceMusicVoiceNote', 'voiceMusicDefault', 'voiceMusicDefaultNote', 'voiceMusicSeed', 'voiceMusicSeedNote',
@@ -1509,6 +1511,7 @@
     enhanceSelects();
     loadAuth();
     initCardDrag();
+    if (typeof initHomePins === 'function') initHomePins();
     initLayoutPresets();
     schedulePack();
     loadRingSpeed();

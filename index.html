@@ -729,6 +729,22 @@ body.light .voice-panel{background:rgba(76,62,48,.035)}
 .btn.sm{padding:0 12px;height:var(--ctl-h-sm);font-size:var(--fs-13);border-radius:var(--r10)}
 .btn.icon-sm{width:var(--ctl-h-sm);padding:0;flex:0 0 var(--ctl-h-sm);justify-content:center}
 .vpn-toggle{min-width:132px}
+.vpn-ping-list{
+  margin-top:8px;display:grid;gap:6px;max-height:220px;overflow:auto;
+  border:1px solid var(--stroke);border-radius:12px;padding:8px;
+  background:rgba(255,255,255,.025);
+}
+.vpn-ping-item{
+  display:flex;justify-content:space-between;gap:10px;font-size:12px;
+  color:var(--muted);padding:5px 7px;border-radius:8px;
+  background:rgba(255,255,255,.03);
+}
+.vpn-ping-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vpn-ping-result{flex:0 0 auto;font-variant-numeric:tabular-nums}
+.vpn-ping-item.ok .vpn-ping-result{color:#7ef3c7}
+.vpn-ping-item.bad .vpn-ping-result{color:#ffb3c0}
+body.light .vpn-ping-list{background:rgba(76,62,48,.025)}
+body.light .vpn-ping-item{background:rgba(76,62,48,.04)}
 .chat-bar{display:flex;align-items:center;gap:var(--gap-sm);min-width:0;margin-top:8px}
 .chat-nav{display:flex;align-items:center;gap:var(--gap-xs);min-width:0;flex:1 1 auto}
 .chat-nav .chat-name{min-width:0;max-width:min(46vw,220px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-13);font-weight:600;color:var(--text);padding:0 2px}
@@ -841,7 +857,6 @@ body.light input[type="checkbox"]{background:#fffdfa;border-color:rgba(76,62,48,
 body.light input[type="checkbox"]:checked{background:linear-gradient(135deg,#7c5cff,#4f7cff);border-color:transparent}
 body.light .btn:disabled{opacity:.55;filter:grayscale(.25)}
 body.light .btn.danger:disabled{opacity:1;background:rgba(190,18,60,.10);border-color:rgba(190,18,60,.18);color:rgba(127,29,29,.65)}
-
 /* ---------- clock ---------- */
 .clock-wrap{display:flex;align-items:center;justify-content:space-between;gap:var(--gap-lg);flex-wrap:wrap;margin:12px 0 6px}
 .clock-time{
@@ -1799,6 +1814,30 @@ body.booting main.grid,body.booting .tabs,body.booting footer{visibility:hidden}
 .home-extra-line b{color:var(--text);font-weight:600;text-align:right;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .home-extra-empty{font-size:12px;color:var(--muted);padding:8px 0}
+.card-move .card-pin{font-size:13px;line-height:1;filter:grayscale(.35)}
+.card-move .card-pin[aria-pressed="true"]{
+  color:#7ef3c7;border-color:rgba(52,211,153,.38);
+  background:rgba(52,211,153,.13);filter:none;
+}
+.home-pin-tools{width:100%}
+.home-pins-hint{margin:0 0 10px;line-height:1.45}
+.home-pins-list{
+  display:grid;gap:14px;max-height:min(60vh,520px);overflow:auto;
+  padding-right:2px;
+}
+.home-pins-group{display:grid;gap:6px}
+.home-pins-group h4{
+  margin:0 0 2px;font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--muted);font-weight:700;
+}
+.home-pins-item{
+  display:flex;align-items:center;gap:10px;padding:8px 10px;
+  border:1px solid var(--stroke);border-radius:10px;
+  background:rgba(255,255,255,.03);font-size:13px;cursor:pointer;
+}
+.home-pins-item input{accent-color:var(--accent2);flex:0 0 auto}
+.home-pins-item span{min-width:0;overflow-wrap:anywhere}
+body.light .home-pins-item{background:rgba(76,62,48,.035)}
 .home-shortcuts{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
 .c-led{background:radial-gradient(80% 60% at 50% 0%,rgba(124,92,255,.14),transparent 65%),
   linear-gradient(160deg,var(--card-a),var(--card-b))}
@@ -1997,7 +2036,6 @@ body.booting main.grid,body.booting .tabs,body.booting footer{visibility:hidden}
   body[data-tab="home"] .home-extra{display:none}
   body[data-tab="home"] footer{display:none}
 }
-
 /* ───────── старый Яндекс Музыка: верхнее меню, контент, промо ───────── */
 .ym-shell{display:flex;flex-direction:column;width:100%;height:100%;min-height:0}
 .ym-top{display:flex;align-items:center;gap:22px;height:64px;padding:0 26px;
@@ -3081,6 +3119,9 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       <button type="button" class="station-color" data-station-color="yellow" title="Жёлтый" aria-label="Жёлтый" style="--sw:#c99a1e" aria-pressed="false"></button>
     </div>
     <div class="station-hint">Потяните, чтобы повернуть · двойной клик — сброс · 3D: lolfeke, CC BY 4.0</div>
+    <div class="row home-pin-tools" style="margin-top:8px;justify-content:center">
+      <button type="button" class="btn sm ghost" id="btnHomePins">Пункты на главной</button>
+    </div>
   </section>
 
   <section class="card c-home-side" data-group="home" aria-labelledby="h-home-now">
@@ -3783,6 +3824,12 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       </label>
       <label class="llm-toggle"><input type="checkbox" id="vpnAutostart"><span>Включать при загрузке</span></label>
     </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn sm ghost" id="btnVpnPing" type="button"
+              title="TCP-проверка доступности серверов">Проверить пинг</button>
+      <span class="seg-note" id="vpnPingStatus" aria-live="polite"></span>
+    </div>
+    <div class="vpn-ping-list" id="vpnPingList" hidden></div>
     <pre class="log" id="vpnLog" hidden></pre>
   </section>
 
@@ -4614,6 +4661,15 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
   </div>
 </dialog>
 
+<dialog id="homePinsDlg" aria-labelledby="homePinsTitle">
+  <div class="dlg-head">
+    <h3 id="homePinsTitle">Пункты на главной</h3>
+    <button class="btn sm ghost" id="btnHomePinsClose" type="button">Готово</button>
+  </div>
+  <p class="seg-note home-pins-hint">3D-модель остаётся на главной всегда. Отмечайте карточки из других разделов — они появятся под ней.</p>
+  <div class="home-pins-list" id="homePinsList"></div>
+</dialog>
+
 <dialog id="chatRenameDlg" class="confirm-dlg" aria-labelledby="chatRenameTitle">
   <div class="dlg-head">
     <h3 id="chatRenameTitle">Имя чата</h3>
@@ -4946,6 +5002,8 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
     llm: null,
     vpn: null,
     vpnBusy: null,
+    vpnPing: null,
+    vpnPingBusy: false,
     voice: null,
     radio: null,
     bt: null,
@@ -5010,7 +5068,6 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
 
   var el = {};
   var ringDots = [];
-
   /* ─────────── журнал / тосты ─────────── */
   var logs = [];
 
@@ -10348,6 +10405,80 @@ function applyState(data) {
       }
       el.vpnServer.value = exists ? previous : String(data.selected || 0);
     }
+    if (State.vpnPing && State.vpnPing.length !== servers.length) {
+      State.vpnPing = null;
+      renderVpnPing([]);
+    } else if (State.vpnPing) {
+      renderVpnPing(State.vpnPing);
+    }
+    if (el.btnVpnPing) el.btnVpnPing.disabled = !servers.length || State.vpnPingBusy;
+  }
+
+  function renderVpnPing(items) {
+    var list = el.vpnPingList;
+    var note = el.vpnPingStatus;
+    if (!list) return;
+    items = items || [];
+    if (!items.length) {
+      list.hidden = true;
+      list.innerHTML = '';
+      if (note) note.textContent = '';
+      return;
+    }
+    list.hidden = false;
+    list.innerHTML = '';
+    var okCount = 0;
+    items.forEach(function (item) {
+      if (item.ok) okCount += 1;
+      var row = document.createElement('div');
+      row.className = 'vpn-ping-item ' + (item.ok ? 'ok' : 'bad');
+      var name = document.createElement('span');
+      name.className = 'vpn-ping-name';
+      name.textContent = (item.name || 'сервер') +
+        (item.type ? ' · ' + item.type : '');
+      var result = document.createElement('b');
+      result.className = 'vpn-ping-result';
+      result.textContent = item.ok
+        ? (item.ms + ' мс')
+        : (item.error || 'нет ответа');
+      row.appendChild(name);
+      row.appendChild(result);
+      list.appendChild(row);
+    });
+    if (note) {
+      note.textContent = 'ответили ' + okCount + ' из ' + items.length + ' · TCP';
+    }
+  }
+
+  function pingVpn() {
+    var button = el.btnVpnPing;
+    if (!button || State.vpnPingBusy) return;
+    var servers = (State.vpn && State.vpn.servers) || [];
+    if (!servers.length) {
+      toast('Сначала сохраните подписку', 'warn');
+      return;
+    }
+    State.vpnPingBusy = true;
+    button.disabled = true;
+    button.classList.add('is-busy');
+    el.vpnPingStatus.textContent = 'проверяю ' + servers.length + ' серверов…';
+    el.vpnPingList.hidden = false;
+    el.vpnPingList.innerHTML = '<div class="seg-note">Идёт проверка доступности…</div>';
+    return cgi('vpn.py', { action: 'ping' }, { timeout: 60000 }).then(function (data) {
+      State.vpnPing = data.servers || [];
+      renderVpnPing(State.vpnPing);
+      var okCount = State.vpnPing.filter(function (item) { return item.ok; }).length;
+      toast('VPN: ответили ' + okCount + ' из ' + State.vpnPing.length, 'ok');
+    }).catch(function (err) {
+      el.vpnPingStatus.textContent = 'ошибка проверки';
+      el.vpnPingList.hidden = false;
+      el.vpnPingList.innerHTML = '<div class="seg-note">Не удалось проверить серверы</div>';
+      toast('VPN: ' + err.message, 'bad');
+    }).then(function () {
+      State.vpnPingBusy = false;
+      button.disabled = false;
+      button.classList.remove('is-busy');
+    });
   }
 
   function loadVpn() {
@@ -10364,6 +10495,8 @@ function applyState(data) {
       return cgi('vpn.py', { url: url }, { timeout: 90000 }).then(function (data) {
         toast('Подписка: ' + data.servers.length + ' серверов', 'ok');
         el.vpnUrl.value = '';
+        State.vpnPing = null;
+        renderVpnPing([]);
         return loadVpn();
       }).catch(function (err) {
         el.vpnStatus.textContent = 'ошибка подписки';
@@ -10431,7 +10564,6 @@ function applyState(data) {
       renderVpnButton();
     });
   }
-
   /* ─────────── радио ─────────── */
   function filterRadio() {
     if (!el.radioChips || !el.radioSearch) return;
@@ -11264,16 +11396,23 @@ function applyState(data) {
   function showTab(name, save) {
     if (TABS.indexOf(name) < 0) name = 'display';
     document.body.dataset.tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll('.card[data-group]'), function (card) {
-      card.classList.toggle('is-hidden', card.dataset.group !== name);
-    });
+    if (typeof applyHomeVisibility === 'function') {
+      applyHomeVisibility(name);
+    } else {
+      Array.prototype.forEach.call(document.querySelectorAll('.card[data-group]'), function (card) {
+        card.classList.toggle('is-hidden', card.dataset.group !== name);
+      });
+    }
     Array.prototype.forEach.call(el.tabs.children, function (btn) {
       btn.classList.remove('is-peek');
       btn.setAttribute('aria-pressed', String(btn.dataset.tab === name));
     });
     State.tab = name;
     loadTabData(name);
-    if (name === 'network') startBtCardPoll();
+    if (name === 'home' && typeof loadHomePinnedData === 'function') {
+      loadHomePinnedData();
+    }
+    if (typeof groupVisible === 'function' ? groupVisible('network') : name === 'network') startBtCardPoll();
     else stopBtCardPoll();
     var activeTab = el.tabs.querySelector('.tab[aria-pressed="true"]');
     var mobileLabel = document.getElementById('mobileTabLabel');
@@ -11301,7 +11440,6 @@ function applyState(data) {
     }
     if (history.replaceState) history.replaceState(null, '', '#' + name);
   }
-
   /* ─────────── bluetooth ─────────── */
   function showScanSkeleton(list, count) {
     list.innerHTML = '';
@@ -11390,7 +11528,7 @@ function applyState(data) {
   function startBtCardPoll() {
     if (btCardTimer) return;
     btCardTimer = setInterval(function () {
-      if (State.tab !== 'network' || document.hidden || State.btScanning) return;
+      if (!groupVisible('network') || document.hidden || State.btScanning) return;
       loadBt();
     }, 4000);
   }
@@ -11433,14 +11571,13 @@ function applyState(data) {
         toast('Bluetooth обновлён', 'ok');
         // Соединение могло не удержаться: перепроверяем фактический статус.
         window.setTimeout(function () {
-          if (State.tab === 'network') loadBt();
+          if (groupVisible('network')) loadBt();
         }, 2500);
       }).catch(function (err) {
         toast('Bluetooth: ' + err.message, 'bad');
       });
     });
   }
-
   /* ─────────── сеть ─────────── */
   function renderNet(data) {
     State.net = data;
@@ -16565,6 +16702,7 @@ function applyState(data) {
     /* VPN */
     el.btnVpnSave.addEventListener('click', saveVpn);
     el.btnVpnToggle.addEventListener('click', toggleVpn);
+    if (el.btnVpnPing) el.btnVpnPing.addEventListener('click', pingVpn);
     el.vpnUrl.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter') {
         ev.preventDefault();
@@ -16931,7 +17069,228 @@ function applyState(data) {
       if (!document.hidden) refreshStatus();
     });
   }
+  /* ─────────── главная: закреплённые карточки ─────────── */
+  var HOME_PINS_KEY = 'home-pins';
+  var HOME_FIXED_CLASS = 'c-home-model';
+  var HOME_DEFAULT_PINS = ['h-home-now'];
 
+  function homePinnedList() {
+    var saved = store.get(HOME_PINS_KEY, null);
+    if (!Array.isArray(saved)) saved = HOME_DEFAULT_PINS.slice();
+    var out = [];
+    saved.forEach(function (id) {
+      if (typeof id === 'string' && id && out.indexOf(id) < 0) out.push(id);
+    });
+    return out;
+  }
+
+  function saveHomePinned(list) {
+    store.set(HOME_PINS_KEY, list);
+  }
+
+  function homeCardById(id) {
+    var cards = document.querySelectorAll('main.grid > .card');
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].dataset.cardId === id) return cards[i];
+    }
+    return null;
+  }
+
+  function isFixedHomeCard(card) {
+    return !!card && card.classList.contains(HOME_FIXED_CLASS);
+  }
+
+  function homeCardTitle(card) {
+    var head = card && card.querySelector('h2');
+    if (!head) return 'Пункт';
+    var clone = head.cloneNode(true);
+    Array.prototype.forEach.call(
+      clone.querySelectorAll('.dot,.beta-badge,.exp-badge'), function (node) {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      });
+    return (clone.textContent || '').replace(/\s+/g, ' ').trim() || 'Пункт';
+  }
+
+  function homeGroupTitle(group) {
+    if (group === 'home') return 'Главная';
+    var label = el.tabs && el.tabs.querySelector(
+      '.tab[data-tab="' + group + '"] .tab-label');
+    return label ? label.textContent.trim() : group;
+  }
+
+  // Видна ли группа карточек на текущем экране. Нужна модулям, которые
+  // опрашивают данные только на своём разделе (например, Bluetooth).
+  function groupVisible(group) {
+    if (State.tab === group) return true;
+    if (State.tab !== 'home') return false;
+    var pinned = homePinnedList();
+    var cards = document.querySelectorAll(
+      'main.grid > .card[data-group="' + group + '"]');
+    for (var i = 0; i < cards.length; i++) {
+      if (isFixedHomeCard(cards[i])) return group === 'home';
+      if (pinned.indexOf(cards[i].dataset.cardId) >= 0) return true;
+    }
+    return false;
+  }
+
+  function updateHomePinButtons() {
+    var pinned = homePinnedList();
+    Array.prototype.forEach.call(
+      document.querySelectorAll('main.grid > .card .card-pin'), function (button) {
+        var card = button.closest('.card');
+        var on = !!card && pinned.indexOf(card.dataset.cardId) >= 0;
+        button.setAttribute('aria-pressed', on ? 'true' : 'false');
+        button.title = on ? 'Убрать с главной' : 'Закрепить на главной';
+        button.setAttribute('aria-label', button.title);
+      });
+  }
+
+  function applyHomeVisibility(name) {
+    var pinned = homePinnedList();
+    Array.prototype.forEach.call(
+      document.querySelectorAll('main.grid > .card'), function (card) {
+        if (name === 'home') {
+          var fixed = isFixedHomeCard(card);
+          var index = pinned.indexOf(card.dataset.cardId);
+          var visible = fixed || index >= 0;
+          card.classList.toggle('is-hidden', !visible);
+          if (fixed) card.style.order = '0';
+          else if (index >= 0) card.style.order = String(index + 1);
+          else card.style.order = '';
+        } else {
+          card.style.order = '';
+          card.classList.toggle('is-hidden', card.dataset.group !== name);
+        }
+      });
+    updateHomePinButtons();
+  }
+
+  function loadHomePinnedData() {
+    if (State.tab !== 'home' || typeof loadTabData !== 'function') return;
+    var groups = [];
+    homePinnedList().forEach(function (id) {
+      var card = homeCardById(id);
+      var group = card && card.dataset.group;
+      if (group && group !== 'home' && groups.indexOf(group) < 0) {
+        groups.push(group);
+      }
+    });
+    groups.forEach(function (group) { loadTabData(group); });
+  }
+
+  function setHomePin(id, on) {
+    var list = homePinnedList();
+    var index = list.indexOf(id);
+    if (on && index < 0) list.push(id);
+    if (!on && index >= 0) list.splice(index, 1);
+    saveHomePinned(list);
+    if (State.tab === 'home') {
+      applyHomeVisibility('home');
+      loadHomePinnedData();
+      if (typeof startBtCardPoll === 'function' &&
+          typeof stopBtCardPoll === 'function') {
+        if (groupVisible('network')) startBtCardPoll();
+        else stopBtCardPoll();
+      }
+    } else {
+      updateHomePinButtons();
+    }
+  }
+
+  function toggleHomePin(card) {
+    if (!card || isFixedHomeCard(card) || !card.dataset.cardId) return;
+    var on = homePinnedList().indexOf(card.dataset.cardId) < 0;
+    setHomePin(card.dataset.cardId, on);
+    toast((on ? 'Закреплено на главной: ' : 'Убрано с главной: ') +
+      homeCardTitle(card), 'ok');
+  }
+
+  function renderHomePinsDialog() {
+    var list = el.homePinsList;
+    if (!list) return;
+    var pinned = homePinnedList();
+    list.innerHTML = '';
+    var groups = ['home'].concat(TABS.filter(function (group) {
+      return group !== 'home';
+    }));
+    groups.forEach(function (group) {
+      var cards = Array.prototype.filter.call(
+        document.querySelectorAll(
+          'main.grid > .card[data-group="' + group + '"]'),
+        function (card) { return !isFixedHomeCard(card) && !card.hidden; });
+      if (!cards.length) return;
+      var section = document.createElement('section');
+      section.className = 'home-pins-group';
+      var title = document.createElement('h4');
+      title.textContent = homeGroupTitle(group);
+      section.appendChild(title);
+      cards.forEach(function (card) {
+        var label = document.createElement('label');
+        label.className = 'home-pins-item';
+        var input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = pinned.indexOf(card.dataset.cardId) >= 0;
+        input.addEventListener('change', function () {
+          setHomePin(card.dataset.cardId, input.checked);
+        });
+        var text = document.createElement('span');
+        text.textContent = homeCardTitle(card);
+        label.appendChild(input);
+        label.appendChild(text);
+        section.appendChild(label);
+      });
+      list.appendChild(section);
+    });
+  }
+
+  function initHomePins() {
+    Array.prototype.forEach.call(
+      document.querySelectorAll('main.grid > .card'), function (card) {
+        if (isFixedHomeCard(card)) return;
+        var controls = card.querySelector('.card-move');
+        if (!controls || !card.dataset.cardId) return;
+        if (controls.querySelector('.card-pin')) return;
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'card-pin';
+        button.textContent = '📌';
+        button.title = 'Закрепить на главной';
+        button.setAttribute('aria-label', 'Закрепить на главной');
+        button.addEventListener('click', function (event) {
+          event.stopPropagation();
+          toggleHomePin(card);
+        });
+        // Важно: первые два ребёнка .card-move — кнопки ↑/↓,
+        // updateMoveButtons() обращается к ним по индексам.
+        controls.appendChild(button);
+      });
+    updateHomePinButtons();
+    if (el.btnHomePins && el.homePinsDlg) {
+      el.btnHomePins.addEventListener('click', function () {
+        renderHomePinsDialog();
+        if (typeof el.homePinsDlg.showModal === 'function') {
+          el.homePinsDlg.showModal();
+        } else {
+          el.homePinsDlg.setAttribute('open', '');
+        }
+      });
+      if (el.btnHomePinsClose) {
+        el.btnHomePinsClose.addEventListener('click', function () {
+          if (typeof el.homePinsDlg.close === 'function') el.homePinsDlg.close();
+          else el.homePinsDlg.removeAttribute('open');
+        });
+      }
+      el.homePinsDlg.addEventListener('click', function (event) {
+        if (event.target !== el.homePinsDlg) return;
+        var rect = el.homePinsDlg.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right ||
+            event.clientY < rect.top || event.clientY > rect.bottom) {
+          if (typeof el.homePinsDlg.close === 'function') el.homePinsDlg.close();
+          else el.homePinsDlg.removeAttribute('open');
+        }
+      });
+    }
+  }
   /* ─────────── инициализация ─────────── */
   function buildRing() {
     for (var i = 0; i < 24; i++) {
@@ -18411,6 +18770,8 @@ function applyState(data) {
       'llmLocation', 'llmTimezone', 'llmTimezoneList', 'llmContextStatus', 'btnLlmContext',
       'llmAnswer', 'llmMeta',
       'vpnUrl', 'btnVpnSave', 'btnVpnToggle', 'vpnStatus', 'vpnServer', 'vpnLog', 'vpnAutostart',
+      'btnVpnPing', 'vpnPingStatus', 'vpnPingList',
+      'btnHomePins', 'homePinsDlg', 'btnHomePinsClose', 'homePinsList',
       'btnVoiceDaemon', 'voiceDaemonStatus', 'voiceIdleMode', 'voiceIdleNote',
     'voiceMicMode', 'voiceMicNote', 'voicePanel',
       'voiceMusicVoice', 'voiceMusicVoiceNote', 'voiceMusicDefault', 'voiceMusicDefaultNote', 'voiceMusicSeed', 'voiceMusicSeedNote',
@@ -18537,6 +18898,7 @@ function applyState(data) {
     enhanceSelects();
     loadAuth();
     initCardDrag();
+    if (typeof initHomePins === 'function') initHomePins();
     initLayoutPresets();
     schedulePack();
     loadRingSpeed();
