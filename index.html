@@ -3826,6 +3826,11 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       </label>
       <label class="llm-toggle"><input type="checkbox" id="vpnAutostart"><span>Включать при загрузке</span></label>
     </div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center">
+      <label class="llm-toggle" title="sing-box сам проверяет серверы и переключается на лучший">
+        <input type="checkbox" id="vpnAuto"><span>Автовыбор лучшего сервера</span></label>
+      <span class="seg-note" id="vpnAutoNote">выключен</span>
+    </div>
     <div class="row" style="margin-top:8px">
       <button class="btn sm ghost" id="btnVpnPing" type="button"
               title="TCP-проверка доступности серверов">Проверить пинг</button>
@@ -5011,6 +5016,7 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
     vpnBusy: null,
     vpnPing: null,
     vpnPingBusy: false,
+    vpnAutoBusy: false,
     voice: null,
     radio: null,
     bt: null,
@@ -10406,6 +10412,14 @@ function applyState(data) {
     renderVpnButton();
     el.vpnAutostart.checked = !!data.autostart;
     if (data.url_hint) el.vpnUrl.placeholder = data.url_hint;
+    if (el.vpnAuto) {
+      el.vpnAuto.checked = !!data.auto;
+      el.vpnAuto.disabled = !!State.vpnAutoBusy;
+    }
+    if (el.vpnAutoNote) {
+      el.vpnAutoNote.textContent = State.vpnAutoBusy ? 'переключаю…'
+        : (data.auto ? 'включён' : 'выключен');
+    }
 
     var servers = data.servers || [];
     var previous = el.vpnServer.value;
@@ -10417,7 +10431,7 @@ function applyState(data) {
         ' · ' + (server.type || '');
       el.vpnServer.appendChild(option);
     });
-    el.vpnServer.disabled = !servers.length;
+    el.vpnServer.disabled = !servers.length || !!data.auto;
     if (servers.length) {
       var exists = false;
       for (var i = 0; i < el.vpnServer.options.length; i++) {
@@ -10500,6 +10514,27 @@ function applyState(data) {
       button.disabled = false;
       button.classList.remove('is-busy');
     });
+  }
+
+  function toggleVpnAuto() {
+    var box = el.vpnAuto;
+    if (!box || State.vpnAutoBusy) return;
+    var on = box.checked;
+    State.vpnAutoBusy = true;
+    box.disabled = true;
+    if (el.vpnAutoNote) el.vpnAutoNote.textContent = 'переключаю…';
+    return cgi('vpn.py', { auto: on ? 1 : 0 }, { timeout: 30000 })
+      .then(function (data) {
+        renderVpn(data);
+        toast(on ? 'VPN: автовыбор включён' : 'VPN: автовыбор выключен', 'ok');
+      }).catch(function (err) {
+        box.checked = !on;
+        toast('VPN: ' + err.message, 'bad');
+        loadVpn();
+      }).then(function () {
+        State.vpnAutoBusy = false;
+        if (State.vpn) renderVpn(State.vpn);
+      });
   }
 
   function loadVpn() {
@@ -16758,6 +16793,7 @@ function applyState(data) {
     el.btnVpnSave.addEventListener('click', saveVpn);
     el.btnVpnToggle.addEventListener('click', toggleVpn);
     if (el.btnVpnPing) el.btnVpnPing.addEventListener('click', pingVpn);
+    if (el.vpnAuto) el.vpnAuto.addEventListener('change', toggleVpnAuto);
     el.vpnUrl.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter') {
         ev.preventDefault();
@@ -18876,6 +18912,7 @@ function applyState(data) {
       'llmAnswer', 'llmMeta',
       'vpnUrl', 'btnVpnSave', 'btnVpnToggle', 'vpnStatus', 'vpnServer', 'vpnLog', 'vpnAutostart',
       'btnVpnPing', 'vpnPingStatus', 'vpnPingList',
+      'vpnAuto', 'vpnAutoNote',
       'btnHomePins', 'homePinsDlg', 'btnHomePinsClose', 'homePinsList',
       'btnVoiceDaemon', 'voiceDaemonStatus', 'voiceIdleMode', 'voiceIdleNote',
     'voiceMicMode', 'voiceMicNote', 'voicePanel',

@@ -6,6 +6,7 @@
     GET  /cgi-bin/vpn.py?info=1                   — статус, серверы, настройки
     POST /cgi-bin/vpn.py {"start": 1, "index": 0} — поднять туннель
     POST /cgi-bin/vpn.py {"stop": 1}              — опустить
+    POST /cgi-bin/vpn.py {"auto": 1}              — автовыбор лучшего сервера
     GET  /cgi-bin/vpn.py?log=1                    — последние строки лога
 
 sing-box качается один раз с GitHub в /data/mypult/bin. Конфиг и pid —
@@ -328,7 +329,36 @@ def ensure_binary():
     return BINARY
 
 
-def build_config(outbound):
+def build_config(outbound, auto_servers=None):
+    if auto_servers:
+        proxies = []
+        tags = []
+        for index, server in enumerate(auto_servers):
+            item = dict((server or {}).get("outbound") or {})
+            if not item:
+                continue
+            item = resolve_server(item)
+            tag = "proxy-%d" % index
+            item["tag"] = tag
+            proxies.append(item)
+            tags.append(tag)
+        if not tags:
+            raise ValueError("Нет серверов для автовыбора")
+        proxies.append({
+            "type": "urltest",
+            "tag": "auto",
+            "outbounds": tags,
+            # sing-box сам тестирует серверы и переключается на лучший.
+            "url": "https://www.gstatic.com/generate_204",
+            "interval": "3m",
+            "tolerance": 50,
+        })
+        proxies.append({"type": "direct", "tag": "direct"})
+        outbounds = proxies
+        final = "auto"
+    else:
+        outbounds = [outbound, {"type": "direct", "tag": "direct"}]
+        final = "proxy"
     return {
         "log": {"level": "info", "timestamp": True, "output": LOG},
         "dns": {
@@ -352,13 +382,13 @@ def build_config(outbound):
             "stack": "gvisor",
             "sniff": True,
         }],
-        "outbounds": [outbound, {"type": "direct", "tag": "direct"}],
+        "outbounds": outbounds,
         "route": {
             "rules": [{
                 "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
                 "outbound": "direct",
             }],
-            "final": "proxy",
+            "final": final,
             "auto_detect_interface": True,
         },
     }
@@ -529,11 +559,14 @@ def ping_servers(servers, timeout=2.5, workers=12, deadline=30.0):
 
 
 def start_selected():
-    """Поднять VPN на выбранном в настройках сервере."""
+    """Поднять VPN: выбранный сервер или автовыбор по настройке."""
     settings = load_settings()
     servers = settings.get("servers") or []
     if not servers:
         return False
+    if settings.get("auto"):
+        start(None, auto_servers=servers)
+        return True
     index = common.to_int(settings.get("selected"), default=0,
                           lo=0, hi=len(servers) - 1)
     start(servers[index]["outbound"])
@@ -552,11 +585,14 @@ def restart_if_running():
     return start_selected()
 
 
-def start(outbound):
+def start(outbound, auto_servers=None):
     stop()
     os.makedirs(VPN_DIR, exist_ok=True)
-    outbound = resolve_server(outbound)
-    config = build_config(outbound)
+    if auto_servers:
+        config = build_config(None, auto_servers=auto_servers)
+    else:
+        outbound = resolve_server(outbound)
+        config = build_config(outbound)
     with open(CONFIG, "w", encoding="utf-8") as fh:
         json.dump(config, fh, ensure_ascii=False, indent=2)
     os.chmod(CONFIG, 0o600)
@@ -604,6 +640,7 @@ def status():
         "servers": [{"index": i, "name": item.get("name"), "type": item.get("outbound", {}).get("type")}
                     for i, item in enumerate(servers)],
         "selected": settings.get("selected") or 0,
+        "auto": bool(settings.get("auto")),
         "autostart": os.path.exists(AUTOSTART),
         "log": log_tail(10) if alive else None,
     }
@@ -655,20 +692,47 @@ def main():
         index = common.to_int(data.get("index"), default=settings.get("selected") or 0,
                               lo=0, hi=len(servers) - 1)
         try:
-            pid = start(servers[index]["outbound"])
+            if settings.get("auto"):
+                pid = start(None, auto_servers=servers)
+                server_name = "автовыбор"
+            else:
+                pid = start(servers[index]["outbound"])
+                server_name = servers[index].get("name")
         except Exception as exc:  # noqa: BLE001
             common.fail(502, "VPN не поднялся: %s" % exc, log=log_tail(20))
             return
-        settings["selected"] = index
-        save_settings(settings)
+        if not settings.get("auto"):
+            settings["selected"] = index
+            save_settings(settings)
         time.sleep(0.5)
         common.ok(running=True, pid=pid, tun=os.path.exists("/sys/class/net/%s" % TUN),
-                  server=servers[index].get("name"))
+                  server=server_name)
         return
 
     if common.truthy(data.get("stop")):
         stop()
         common.ok(running=False)
+        return
+
+    if "auto" in data:
+        settings = load_settings()
+        enabled = common.truthy(data.get("auto"))
+        settings["auto"] = enabled
+        servers = settings.get("servers") or []
+        save_settings(settings)
+        if running()[0] and servers:
+            try:
+                if enabled:
+                    start(None, auto_servers=servers)
+                else:
+                    index = common.to_int(settings.get("selected"), default=0,
+                                          lo=0, hi=len(servers) - 1)
+                    start(servers[index]["outbound"])
+            except Exception as exc:  # noqa: BLE001
+                common.fail(502, "VPN не перезапустился: %s" % exc,
+                            log=log_tail(20))
+                return
+        common.respond(200, status())
         return
 
     if data.get("action") == "ping" or common.truthy(data.get("ping")):

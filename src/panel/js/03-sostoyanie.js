@@ -94,6 +94,7 @@
     vpnBusy: null,
     vpnPing: null,
     vpnPingBusy: false,
+    vpnAutoBusy: false,
     voice: null,
     radio: null,
     bt: null,

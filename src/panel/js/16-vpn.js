@@ -21,6 +21,14 @@
     renderVpnButton();
     el.vpnAutostart.checked = !!data.autostart;
     if (data.url_hint) el.vpnUrl.placeholder = data.url_hint;
+    if (el.vpnAuto) {
+      el.vpnAuto.checked = !!data.auto;
+      el.vpnAuto.disabled = !!State.vpnAutoBusy;
+    }
+    if (el.vpnAutoNote) {
+      el.vpnAutoNote.textContent = State.vpnAutoBusy ? 'переключаю…'
+        : (data.auto ? 'включён' : 'выключен');
+    }
 
     var servers = data.servers || [];
     var previous = el.vpnServer.value;
@@ -32,7 +40,7 @@
         ' · ' + (server.type || '');
       el.vpnServer.appendChild(option);
     });
-    el.vpnServer.disabled = !servers.length;
+    el.vpnServer.disabled = !servers.length || !!data.auto;
     if (servers.length) {
       var exists = false;
       for (var i = 0; i < el.vpnServer.options.length; i++) {
@@ -115,6 +123,27 @@
       button.disabled = false;
       button.classList.remove('is-busy');
     });
+  }
+
+  function toggleVpnAuto() {
+    var box = el.vpnAuto;
+    if (!box || State.vpnAutoBusy) return;
+    var on = box.checked;
+    State.vpnAutoBusy = true;
+    box.disabled = true;
+    if (el.vpnAutoNote) el.vpnAutoNote.textContent = 'переключаю…';
+    return cgi('vpn.py', { auto: on ? 1 : 0 }, { timeout: 30000 })
+      .then(function (data) {
+        renderVpn(data);
+        toast(on ? 'VPN: автовыбор включён' : 'VPN: автовыбор выключен', 'ok');
+      }).catch(function (err) {
+        box.checked = !on;
+        toast('VPN: ' + err.message, 'bad');
+        loadVpn();
+      }).then(function () {
+        State.vpnAutoBusy = false;
+        if (State.vpn) renderVpn(State.vpn);
+      });
   }
 
   function loadVpn() {

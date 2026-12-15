@@ -186,6 +186,9 @@ def test_vpn_toggle():
           'id="btnVpnPing"' in html and 'id="vpnPingList"' in html
           and "function pingVpn" in html
           and "def ping_servers" in vpn_py)
+    check("VPN: автовыбор лучшего сервера через urltest",
+          'id="vpnAuto"' in html and "function toggleVpnAuto" in html
+          and '"type": "urltest"' in vpn_py and "auto_servers" in vpn_py)
 
 
 def test_custom_select():

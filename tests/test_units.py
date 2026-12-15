@@ -441,6 +441,24 @@ def test_vpn_parsing():
     config = vpn.build_config(servers[0]["outbound"])
     check("vpn: конфиг с tun", config["inbounds"][0]["type"] == "tun")
     check("vpn: final на proxy", config["route"]["final"] == "proxy")
+    auto_servers = [
+        {"name": "A", "outbound": {
+            "type": "vless", "tag": "proxy", "server": "127.0.0.1",
+            "server_port": 443}},
+        {"name": "B", "outbound": {
+            "type": "trojan", "tag": "proxy", "server": "127.0.0.1",
+            "server_port": 8443}},
+    ]
+    auto_config = vpn.build_config(None, auto_servers=auto_servers)
+    urltest = next((item for item in auto_config["outbounds"]
+                    if item.get("type") == "urltest"), None)
+    check("vpn: автовыбор собирает urltest из всех серверов",
+          auto_config["route"]["final"] == "auto" and urltest
+          and urltest["outbounds"] == ["proxy-0", "proxy-1"],
+          str(urltest))
+    check("vpn: urltest проверяет серверы и переключается",
+          urltest and urltest.get("url") and urltest.get("interval") == "3m"
+          and urltest.get("tolerance") == 50, str(urltest))
 
 
 def test_vpn_ping():
@@ -519,6 +537,21 @@ def test_vpn_ping():
         started.clear()
         check("vpn: выбранный сервер поднимается и без running-процесса",
               vpn.start_selected() and started == [{"server": "b.example"}],
+              str(started))
+        started.clear()
+        vpn.load_settings = lambda: {
+            "servers": [
+                {"name": "A", "outbound": {"server": "a.example"}},
+                {"name": "B", "outbound": {"server": "b.example"}},
+            ],
+            "selected": 1,
+            "auto": True,
+        }
+        vpn.start = lambda outbound, auto_servers=None: (
+            started.append((outbound, auto_servers)) or 1)
+        check("vpn: автовыбор поднимает общий urltest",
+              vpn.start_selected() and started
+              and started[0][0] is None and len(started[0][1] or []) == 2,
               str(started))
     finally:
         vpn.socket.create_connection = old_create

@@ -1384,6 +1384,7 @@
       'llmAnswer', 'llmMeta',
       'vpnUrl', 'btnVpnSave', 'btnVpnToggle', 'vpnStatus', 'vpnServer', 'vpnLog', 'vpnAutostart',
       'btnVpnPing', 'vpnPingStatus', 'vpnPingList',
+      'vpnAuto', 'vpnAutoNote',
       'btnHomePins', 'homePinsDlg', 'btnHomePinsClose', 'homePinsList',
       'btnVoiceDaemon', 'voiceDaemonStatus', 'voiceIdleMode', 'voiceIdleNote',
     'voiceMicMode', 'voiceMicNote', 'voicePanel',
