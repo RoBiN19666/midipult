@@ -176,7 +176,8 @@ def run_action(action):
             raise RuntimeError("адрес запрещён: %s" % exc)
         request = urllib.request.Request(url, method="GET",
                                          headers={"User-Agent": "mypult-scenario"})
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with common.open_checked(request, timeout=10, allow_http=True,
+                                 allow_private=True, allow_loopback=False) as response:
             response.read(1024)
     else:
         raise RuntimeError("неизвестное действие: %s" % kind)
@@ -371,6 +372,8 @@ def validate(data, existing=None):
 
 def main():
     data = common.params()
+    if data.get("name") is not None:
+        common.require_post()
 
     if common.truthy(data.get("tick")):
         common.ok(ran=tick())

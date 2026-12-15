@@ -248,8 +248,14 @@ def auth_cookie_ok(config):
         return False
     for part in (os.environ.get("HTTP_COOKIE") or "").split(";"):
         name, _, value = part.strip().partition("=")
-        if name == "mypult_token" and hmac.compare_digest(value.strip(), token):
-            return True
+        if name == "mypult_token":
+            try:
+                # Заголовки приходят как latin-1/суррогаты; compare_digest
+                # для не-ASCII str бросает TypeError.
+                if hmac.compare_digest(value.strip(), token):
+                    return True
+            except TypeError:
+                return False
     return False
 
 
@@ -290,6 +296,17 @@ WRITE_KEYS = frozenset({
     "chat_new", "chat_delete", "chat_rename", "chat_select", "chat_next",
     "chat_prev", "chat_name", "max_tokens", "system_prompt", "prompt",
     "provider", "key", "base_url", "model", "profile_id", "text", "color",
+    # Команды/настройки, которые раньше меняли состояние по GET.
+    "cmd", "channel", "auto_update", "rollback", "install_local", "match",
+    "update", "toggle", "dismiss", "snooze", "test", "timezone", "activate",
+    "web_search", "search_url", "follow_up", "voice_enabled", "mic_mode",
+    "idle", "music_voice", "music_seed", "music_default", "auto", "ping",
+    "kill", "ensure", "level", "index", "ring_anim_hide", "ring_anim_restore",
+    "ring_anim_save", "ring_anim_delete", "ring_anim", "ring_anim_stop",
+    "clock_anim_save", "clock_anim_delete", "clock_anim_play", "clock_anim_stop",
+    "clock_preset_hide", "clock_preset_restore", "restore_clock", "display_curve",
+    "display_curve_reset", "token", "qr_start", "qr_status", "like", "dislike",
+    "wave_play", "speed", "voice", "commands", "draw", "wss", "install",
 })
 WRITE_ACTIONS = frozenset({
     "play", "pause", "stop", "next", "prev", "seek", "rewind", "setvolume",
@@ -299,11 +316,21 @@ WRITE_ACTIONS = frozenset({
     "clear", "launch", "wake", "dns_apply_saved",
     # без этих имён GET-запрос мог менять DNS или забывать Wi-Fi сеть
     "dns", "dns_reset", "forget", "connect_saved",
+    "resume", "playpause", "ff", "rw", "discoverable", "music", "nexttrack",
+    "previous", "previoustrack", "pause_toggle", "token", "credentials",
+    "prepare", "save", "ping", "wave", "my_wave", "write", "mkdir", "upload",
 })
 
 
 def _method() -> str:
     return (os.environ.get("REQUEST_METHOD") or "GET").upper()
+
+
+def require_post():
+    """Отказать, если запрос не POST/PUT. Для явной защиты хендлеров."""
+    if _method() not in ("POST", "PUT"):
+        fail(405, "Действие требует POST")
+        sys.exit(0)
 
 
 def same_origin_ok() -> bool:
@@ -349,40 +376,40 @@ def params() -> dict:
     if query:
         for key, values in urllib.parse.parse_qs(query, keep_blank_values=True).items():
             data[key] = values[-1]
-        if method in ("GET", "HEAD"):
-            if any(key in WRITE_KEYS for key in data):
-                fail(405, "Действие требует POST")
-                sys.exit(0)
-            action = str(data.get("action") or "").strip().lower()
-            if action in WRITE_ACTIONS:
-                fail(405, "Действие требует POST")
-                sys.exit(0)
 
     raw = _read_stdin()
-    if not raw:
-        return data
+    if raw:
+        ctype = (os.environ.get("CONTENT_TYPE") or "").split(";")[0].strip().lower()
 
-    ctype = (os.environ.get("CONTENT_TYPE") or "").split(";")[0].strip().lower()
+        if ctype == "application/json" or raw.lstrip()[:1] in (b"{", b"["):
+            try:
+                body = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                data.update(body)
+            elif raw.strip() and not data.get("text"):
+                data["text"] = raw.decode("utf-8", "replace").strip()
 
-    if ctype == "application/json" or raw.lstrip()[:1] in (b"{", b"["):
-        try:
-            body = json.loads(raw.decode("utf-8", "replace"))
-        except ValueError:
-            body = None
-        if isinstance(body, dict):
-            data.update(body)
-        elif raw.strip() and not data.get("text"):
+        elif ctype == "application/x-www-form-urlencoded":
+            for key, values in urllib.parse.parse_qs(
+                raw.decode("utf-8", "replace"), keep_blank_values=True
+            ).items():
+                data[key] = values[-1]
+
+        else:
             data["text"] = raw.decode("utf-8", "replace").strip()
-        return data
 
-    if ctype == "application/x-www-form-urlencoded":
-        for key, values in urllib.parse.parse_qs(
-            raw.decode("utf-8", "replace"), keep_blank_values=True
-        ).items():
-            data[key] = values[-1]
-        return data
-
-    data["text"] = raw.decode("utf-8", "replace").strip()
+    # Проверяем уже итоговый набор полей: GET с JSON-телом нельзя использовать
+    # для обхода запрета на изменяющие действия.
+    if method in ("GET", "HEAD"):
+        if any(key in WRITE_KEYS for key in data):
+            fail(405, "Действие требует POST")
+            sys.exit(0)
+        action = str(data.get("action") or "").strip().lower()
+        if action in WRITE_ACTIONS:
+            fail(405, "Действие требует POST")
+            sys.exit(0)
     return data
 
 
@@ -588,6 +615,32 @@ def url_guard(url, allow_http=False, allow_private=False, allow_loopback=False):
         if not ip.is_global and not (allow_private or allow_loopback or allowed_host or allowed_ip):
             raise ValueError("непубличный адрес запрещён")
     return raw
+
+
+class _CheckedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Проверять каждый Location тем же url_guard, что и исходный URL."""
+
+    def __init__(self, check):
+        super().__init__()
+        self._check = check
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._check(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_checked(request, timeout=10, allow_http=False, allow_private=False,
+                 allow_loopback=False):
+    """urlopen с url_guard на каждом редиректе (а не только на первом URL)."""
+    target = request.full_url if isinstance(request, urllib.request.Request) else str(request)
+
+    def check(url):
+        return url_guard(url, allow_http=allow_http, allow_private=allow_private,
+                         allow_loopback=allow_loopback)
+
+    check(target)
+    opener = urllib.request.build_opener(_CheckedRedirectHandler(check))
+    return opener.open(request, timeout=timeout)
 
 
 # --------------------------------------------------------------------------- #

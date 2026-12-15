@@ -1105,8 +1105,9 @@
       <button class="btn sm ghost" id="btnLayoutDelete">Удалить</button>
     </div>
     <div class="row" style="margin-top:8px">
-      <input id="layoutName" class="net-input" maxlength="40" placeholder="Название пресета">
-      <button class="btn sm primary" id="btnLayoutSave">Сохранить текущую</button>
+      <input id="layoutName" class="net-input" maxlength="40"
+             placeholder="Название; пусто — обновить выбранный">
+      <button class="btn sm primary" id="btnLayoutSave">Сохранить</button>
     </div>
     <div class="seg-note" id="layoutStatus" style="margin-top:8px">Пресетов пока нет.</div>
   </section>
@@ -1132,6 +1133,25 @@
       <input type="file" id="backupFile" accept="application/json,.json" hidden>
     </div>
     <div class="seg-note" style="margin-top:8px">В файле есть ключи и подписки — храните его отдельно.</div>
+  </section>
+
+  <!-- ───────── пакеты Entware ───────── -->
+  <section class="card c-sys" data-group="system" aria-labelledby="h-packages">
+    <h2 id="h-packages"><span class="dot"></span>Пакеты</h2>
+    <div class="seg-note" style="margin-top:8px">
+      Дополнительные утилиты из Entware через штатный <b>opkg</b>. Доступен только
+      проверенный список; системные пакеты панели в него не входят.
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="pkgSearch" class="net-input" type="search" placeholder="Поиск: htop, jq, nano…"
+             autocomplete="off" aria-label="Поиск пакета">
+      <button class="btn sm ghost" id="btnPkgRefresh" type="button">Обновить статус</button>
+      <button class="btn sm ghost" id="btnPkgUpdate" type="button"
+              title="Выполнить opkg update — обновить списки доступных пакетов">Обновить каталог</button>
+    </div>
+    <div class="seg-note" id="pkgStatus" style="margin-top:8px">Загружаю…</div>
+    <div id="pkgList" class="pkg-list"></div>
+    <pre class="log" id="pkgLog" style="margin-top:10px" hidden></pre>
   </section>
 
   <!-- ───────── звуки ───────── -->

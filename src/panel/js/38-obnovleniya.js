@@ -44,8 +44,10 @@
     }
     var current = (data && data.current) || State.version || '—';
     var installedBeta = !!(data && data.installed_prerelease);
+    var sameVersionSwitch = !!(installedBeta && data && !data.prerelease && data.latest &&
+      versionCmp(current, data.latest) === 0);
     var downgrade = !!(installedBeta && data && !data.prerelease && data.latest &&
-      versionCmp(current, data.latest) > 0);
+      versionCmp(current, data.latest) >= 0);
     el.updCurrent.textContent = 'v' + current + (installedBeta ? ' · бета' : '');
     if (data && data.checked_at) {
       el.updChecked.textContent = 'проверено ' + formatUpdateTime(data.checked_at);
@@ -70,7 +72,8 @@
     }
     el.updNew.hidden = false;
     el.updNewTitle.textContent = downgrade
-      ? 'Возврат на стабильную версию v' + data.latest +
+      ? (sameVersionSwitch ? 'Доступна стабильная версия v' : 'Возврат на стабильную версию v') +
+        data.latest +
         (data.published_at ? ' · ' + formatUpdateTime(Date.parse(data.published_at) / 1000) : '')
       : 'Доступна версия v' + data.latest +
         (data.prerelease ? ' (бета)' : '') +
@@ -79,7 +82,9 @@
     el.updState.textContent = downgrade
       ? 'Сейчас бета v' + current + ' · стабильная v' + data.latest
       : 'Есть обновление: v' + current + ' → v' + data.latest;
-    el.btnUpdateApply.textContent = downgrade ? 'Вернуться на стабильную' : 'Обновить';
+    el.btnUpdateApply.textContent = downgrade
+      ? (sameVersionSwitch ? 'Перейти на стабильную' : 'Вернуться на стабильную')
+      : 'Обновить';
     el.updHint.textContent = updateDismissed(data.latest) ? 'уведомление отключено' : '';
   }
 
@@ -110,7 +115,7 @@
     if (!data || !data.update_available) return;
     // С беты на более старую стабильную — не навязываем окном, только в карточке.
     if (data.installed_prerelease && !data.prerelease &&
-        versionCmp(data.current, data.latest) > 0) return;
+        versionCmp(data.current, data.latest) >= 0) return;
     if (updateDismissed(data.latest) || State.updateRunning) return;
     var prompted = store.get(UPDATE_PROMPT_KEY, {}) || {};
     var today = new Date().toISOString().slice(0, 10);
@@ -140,7 +145,11 @@
   function setUpdateChannel(value) {
     return cgi('update.py', { channel: value }, { timeout: 25000 }).then(function (data) {
       renderUpdateInfo(data);
-      toast(value === 'beta' ? 'Канал: бета' : 'Канал: стабильный', 'ok');
+      var note = value === 'beta' ? 'Канал: бета' : 'Канал: стабильный';
+      if (value === 'stable' && data && data.update_available && data.latest) {
+        note += ' · доступна v' + data.latest;
+      }
+      toast(note, 'ok');
     }).catch(function (err) {
       toast('Канал: ' + err.message, 'bad');
       loadUpdateInfo(true);

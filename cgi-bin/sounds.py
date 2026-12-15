@@ -210,7 +210,8 @@ FFMPEG = "/opt/bin/ffmpeg"
 
 def _download(url, dst, limit=PLAY_URL_MAX):
     request = urllib.request.Request(url, headers={"User-Agent": "MidiPult/play-url"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with common.open_checked(request, timeout=30, allow_http=True,
+                             allow_private=True, allow_loopback=False) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("файл больше %d МБ" % (limit // (1024 * 1024)))
@@ -630,6 +631,12 @@ def main():
     query = urllib.parse.parse_qs(os.environ.get("QUERY_STRING") or "",
                                   keep_blank_values=True)
     method = (os.environ.get("REQUEST_METHOD") or "GET").upper()
+
+    # Ветки replace/custom ниже выполняются до common.params(), поэтому
+    # same-origin для них проверяем отдельно.
+    if method == "POST" and not common.same_origin_ok():
+        common.fail(403, "Запрос с другого сайта запрещён")
+        return
 
     if method == "GET" and "download" in query:
         rel = _safe_rel(query["download"][-1])

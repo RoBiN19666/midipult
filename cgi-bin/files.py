@@ -55,11 +55,33 @@ SENSITIVE_NAMES = {
     "chats.json", "secrets.json",
 }
 SENSITIVE_EXT = (".pem", ".key", ".secret")
+# Секреты, которые нельзя надёжно узнать по одному basename (например,
+# сгенерированный sing-box config.json или cookie QR-входа в /tmp).
+SENSITIVE_PATHS = (
+    "/data/mypult/vpn",
+    "/data/mypult/vk_token.json",
+    "/data/mypult/terminal.log",
+    "/data/mypult/voice.log",
+    "/tmp/mypult-yandex-qr.json",
+    "/tmp/mypult-yandex-qr.json.tmp",
+    "/tmp/mypult-yandex-qr.cookies",
+)
 
 # Код, который выполняется от root, нельзя перезаписывать через файловый
 # менеджер: случайная загрузка voice_daemon.py ломает пульт до перезагрузки.
 PROTECTED_DIRS = ("/data/mypult/bin",)
 PROTECTED_EXT = (".py", ".sh", ".pyc", ".so", ".pid")
+# Конфиги, влияющие на root-компоненты. Читать их можно, менять через
+# файловый менеджер — нет: иначе обновление/SSRF/хэш sing-box обходятся.
+PROTECTED_PATHS = (
+    "/data/mypult/update-cache.json",
+    "/data/mypult/update.json",
+    "/data/mypult/update-status.json",
+    "/data/mypult/update.lock",
+    "/data/mypult/url_allow.json",
+    "/data/mypult/unbound.conf.bak",
+    "/data/mypult/sing-box.sha256",
+)
 
 
 class FileError(Exception):
@@ -92,14 +114,26 @@ def _resolve(value, write=False):
 
 
 def _sensitive(path):
+    real = os.path.realpath(path)
+    for guarded in SENSITIVE_PATHS:
+        root = os.path.realpath(guarded)
+        if real == root or real.startswith(root + os.sep):
+            return True
     name = os.path.basename(path)
-    return (name in SENSITIVE_NAMES or name.endswith(SENSITIVE_EXT)
-            or name.endswith("_auth.json"))
+    if name in SENSITIVE_NAMES or name.endswith(SENSITIVE_EXT) or name.endswith("_auth.json"):
+        return True
+    # Атомарная запись создаёт рядом auth.json.tmp.<pid>.<id> — это тоже
+    # секрет, как и сам файл.
+    return any(name.startswith(item + ".") for item in SENSITIVE_NAMES
+               if item.endswith(".json"))
 
 
 def _protected(path):
     """Исполняемый код и pid-файлы внутри /data/mypult: только чтение."""
     real = os.path.realpath(path)
+    for guarded in PROTECTED_PATHS:
+        if real == os.path.realpath(guarded):
+            return True
     root = os.path.realpath("/data/mypult")
     if not (real == root or real.startswith(root + os.sep)):
         return False
@@ -239,7 +273,8 @@ def _mkdir(path, name):
 
 def _new_name(value):
     name = str(value or "").strip()
-    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+    if (not name or name in (".", "..") or "/" in name or "\\" in name
+            or any(ord(ch) < 32 or ch == "\x7f" for ch in name)):
         raise FileError("Недопустимое имя")
     return name
 
@@ -261,7 +296,7 @@ def _rename(path, name):
 
 def _delete(path):
     real = os.path.realpath(path)
-    if real in FORBIDDEN_DELETE:
+    if any(real == os.path.realpath(item) for item in FORBIDDEN_DELETE):
         raise FileError("Корень удалять нельзя", 403)
     if not _can_write(real):
         raise FileError("Удалять здесь нельзя", 403)

@@ -85,6 +85,7 @@ cgi-bin/                   CGI-скрипты
   media.py                 play/pause/next/prev/seek/music
   netcheck.py              ping, DNS, HTTP, скорость
   network.py               Wi-Fi, DNS
+  packages.py              дополнительный каталог Entware: opkg install/remove/update
   player.py                состояние плеера
   radio.py                 29 станций + свои
   scenarios.py             сценарии, расписание, условия, HTTP
@@ -145,6 +146,7 @@ tests/                     статические, юнит- и CGI-тесты
 | `logs.py` | хвосты логов |
 | `netcheck.py` | сеть и скорость |
 | `maintenance.py` | очистка, reboot, poweroff |
+| `packages.py` | каталог Entware: install/remove/update через opkg |
 | `backup.py` | экспорт/импорт конфигов |
 | `auth.py` | PIN: статус, включение, вход, выключение |
 | `diag.py` | диагностика |
@@ -361,6 +363,10 @@ Luna, lighttpd, voice и state и поднимает упавшее. PID-фай�
   `/data/myweb`, `/tmp` и `/var/log`; `/etc/shadow`, `wpa_supplicant.conf`,
   ключи SSH и токены аккаунта недоступны. Удаление корней, включая
   `/data/mypult`, запрещено.
+- Пакетный менеджер в «Системе» — только `opkg` с жёстким allowlist имён из
+  `cgi-bin/packages.py`; произвольные имена и флаги невозможны, системные
+  пакеты панели в allowlist не входят, POST-операции защищены PIN/CSRF и
+  подтверждением, stdout/stderr `opkg` ограничивается по длине.
 - HTTPS не используется: самоподписанный сертификат даёт предупреждение,
   Let's Encrypt требует публичный домен.
 - Секреты — `600`, JSON пишется атомарно; бэкап содержит ключи, хранить отдельно.

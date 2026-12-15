@@ -65,16 +65,25 @@ def test_encoding():
 def test_no_committed_secrets():
     """Запрещаем реальные токены и ключи в репозитории (в тестах — только фейки)."""
     patterns = (
-        ("yandex_token", re.compile(r"\by[03]_[A-Za-z0-9_\-]{25,}")),
+        # В проверенных прошивках встречаются форматы y0__, y1_Ag…, y3_…
+        ("yandex_token", re.compile(r"\by[0-3]_[A-Za-z0-9_\-]{25,}")),
         ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")),
         ("vk_token", re.compile(r"\bvk1\.a\.[A-Za-z0-9_\-.]{20,}")),
+        ("openai_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
+        ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.")),
+        ("bearer_token", re.compile(r"(?i)\bAuthorization\s*:\s*Bearer\s+[A-Za-z0-9._~+/-]{20,}")),
         ("private_key", re.compile(r"BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY")),
     )
     allowed = ("test_only", "fake", "example", "0000000000")
     bad = []
     skip_ext = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".gz", ".zip", ".tar")
     for folder, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
+        # .tmp/.release/screenshots — локальные игнорируемые артефакты,
+        # а не содержимое репозитория.
+        dirs[:] = [d for d in dirs if d not in (
+            ".git", "__pycache__", "node_modules", ".tmp", "tmp",
+            ".release", "screenshots",
+        )]
         for name in files:
             if name.lower().endswith(skip_ext):
                 continue
@@ -801,6 +810,9 @@ def test_home_pins():
           and "homePinnedList()" in html
           and "setHomePinnedList(layout.pins)" in html
           and "function setHomePinnedList" in html)
+    check("раскладка: пустое имя обновляет выбранный пресет",
+          "savePreset(selected.name, selected.id, true)" in html
+          and "пусто — обновить выбранный" in html)
 
 
 def test_network_watch():

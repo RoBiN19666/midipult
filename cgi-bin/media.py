@@ -185,6 +185,8 @@ def looks_like_error(reply) -> bool:
 
 def main():
     data = common.params()
+    if data.get("raw") is not None:
+        common.require_post()
     action = str(data.get("action") or "").strip()
     action = ALIASES.get(action, action)
 

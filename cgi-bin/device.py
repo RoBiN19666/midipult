@@ -223,4 +223,11 @@ def caps(ttl=TTL):
 
 
 if __name__ == "__main__":
+    if os.environ.get("GATEWAY_INTERFACE") or os.environ.get("REQUEST_METHOD"):
+        # Как CGI device.py — диагностический эндпоинт; CLI-вызов оставляем
+        # без PIN, чтобы install/init могли им пользоваться.
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import common
+        common.require_auth()
     print(json.dumps(caps(ttl=0), ensure_ascii=False, indent=2))

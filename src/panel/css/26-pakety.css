@@ -1,0 +1,21 @@
+/* Пакеты Entware: карточка «Система → Пакеты». */
+.pkg-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;max-height:420px;overflow:auto}
+.pkg-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  padding:9px 10px;border:1px solid var(--stroke);border-radius:var(--r10);
+  background:rgba(255,255,255,.03);min-width:0}
+.pkg-row.installed{border-color:rgba(34,211,238,.38)}
+.pkg-main{min-width:0;flex:1 1 auto}
+.pkg-name{font-weight:700;font-size:var(--fs-13)}
+.pkg-cat{margin-left:6px;padding:1px 6px;border:1px solid var(--stroke);border-radius:999px;
+  color:var(--muted);font-size:var(--fs-10);font-weight:500;vertical-align:1px}
+.pkg-desc{margin-top:3px;color:var(--muted);font-size:var(--fs-12);overflow-wrap:anywhere}
+.pkg-meta{margin-top:3px;color:var(--muted);font-size:var(--fs-11);font-family:ui-monospace,monospace}
+.pkg-meta.ok{color:#67e8c7}
+.pkg-actions{display:flex;gap:6px;flex:0 0 auto}
+@media (max-width:640px){
+  .pkg-row{flex-direction:column}
+  .pkg-actions{width:100%}
+  .pkg-actions .btn{flex:1 1 auto}
+}
+body.light .pkg-row{background:rgba(76,62,48,.035)}
+body.light .pkg-meta.ok{color:#0f766e}

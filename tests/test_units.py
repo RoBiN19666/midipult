@@ -35,6 +35,7 @@ import media  # noqa: E402
 import network  # noqa: E402
 import dnsprobe  # noqa: E402
 import alice_cli  # noqa: E402
+import packages  # noqa: E402
 import lyrics  # noqa: E402
 import radio  # noqa: E402
 import speak  # noqa: E402
@@ -632,12 +633,15 @@ def test_glagol_token_formats():
             # y3_… и y1_Ag… — документированный формат «y + 0–3 + _».
             fh.write(b"\x00y0__TEST_ONLY_TOKEN_0000000000000000000000000000\x00"
                      b"y3_TEST_ONLY_TOKEN_0000000000000000000000000000\x00"
-                     b"y1_AgAAAABmZ0h2AAk9Z1QAAAAA9Xk2Q1p0kR0\x00")
+                     b"y1_TEST_ONLY_TOKEN_0000000000000000000000000000\x00")
         glagol.ACCOUNT = path
         tokens = glagol._oauth_tokens()
-        check("glagol: y0__ найден", any(t.startswith("y0__") for t in tokens), str(tokens))
-        check("glagol: y1_ найден", any(t.startswith("y1_") for t in tokens), str(tokens))
-        check("glagol: y3_ найден", any(t.startswith("y3_") for t in tokens), str(tokens))
+        # Не печатаем токены целиком: при падении проверки они попали бы
+        # в лог CI/терминала. Для диагностики достаточно префикса и длины.
+        summary = ", ".join("%s… (%d)" % (t[:4], len(t)) for t in tokens)
+        check("glagol: y0__ найден", any(t.startswith("y0__") for t in tokens), summary)
+        check("glagol: y1_ найден", any(t.startswith("y1_") for t in tokens), summary)
+        check("glagol: y3_ найден", any(t.startswith("y3_") for t in tokens), summary)
         check("glagol: все три токена", len(tokens) == 3, str(len(tokens)))
     finally:
         glagol.ACCOUNT = old
@@ -2106,6 +2110,71 @@ def test_clock_animation():
     check("часы: кривой кадр отклонён", bad_frame)
 
 
+def test_alarm_cancel_during_source():
+    """Dismiss видит будильник, даже пока источник ещё запускается."""
+    import shutil
+    import tempfile
+    import threading
+    import time
+
+    alarmd = _fresh_module("alarmd", SERVICE_DIR)
+    folder = tempfile.mkdtemp(prefix="mypult-alarm-state-")
+    old = (alarmd.STATE, alarmd.CMD, alarmd.SNOOZE, alarmd.log,
+           alarmd.display.animation_play, alarmd.display.animation_stop,
+           alarmd.glagol.send)
+    started = threading.Event()
+    release = threading.Event()
+    ramp_calls = []
+    try:
+        alarmd.STATE = os.path.join(folder, "state.json")
+        alarmd.CMD = os.path.join(folder, "cmd.json")
+        alarmd.SNOOZE = os.path.join(folder, "snooze.json")
+        alarmd.log = lambda message: None
+        alarmd.display.animation_play = lambda name: None
+        alarmd.display.animation_stop = lambda: None
+        alarmd.glagol.send = lambda *args, **kwargs: {"state": {}}
+
+        scheduler = alarmd.AlarmScheduler()
+        scheduler._volume_percent = lambda: 50
+        scheduler._set_volume = lambda percent: None
+        scheduler._ramp = lambda *args, **kwargs: ramp_calls.append((args, kwargs))
+
+        def blocking_source(alarm):
+            started.set()
+            release.wait(5)
+
+        scheduler._start_source = blocking_source
+        alarm = {"id": "a1", "mode": "radio", "text": "x", "volume": 40,
+                 "ramp": 0, "snooze": 5, "days": [1]}
+        check("будильник: запуск в отдельном потоке", scheduler._start_fire(alarm))
+        check("будильник: источник стартует", started.wait(2))
+        check("будильник: ringing выставлен до конца запуска источника",
+              scheduler.ringing is not None and not ramp_calls)
+        check("будильник: state ringing=true уже записан",
+              (common.read_json(alarmd.STATE, {}) or {}).get("ringing") is True)
+        check("будильник: параллельный запуск отклонён",
+              scheduler._start_fire(alarm) is False)
+        common.write_json(alarmd.CMD, {"cmd": "dismiss"})
+        scheduler.handle_command()
+        check("будильник: dismiss во время запуска источника работает",
+              scheduler.ringing is None)
+        check("будильник: state после dismiss — ringing=false",
+              (common.read_json(alarmd.STATE, {}) or {}).get("ringing") is False)
+        release.set()
+        time.sleep(0.2)
+        check("будильник: после dismiss старый поток не запускает ramp",
+              not ramp_calls)
+        check("будильник: state не перезаписан старым потоком",
+              (common.read_json(alarmd.STATE, {}) or {}).get("ringing") is False)
+    finally:
+        release.set()
+        time.sleep(0.1)
+        (alarmd.STATE, alarmd.CMD, alarmd.SNOOZE, alarmd.log,
+         alarmd.display.animation_play, alarmd.display.animation_stop,
+         alarmd.glagol.send) = old
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def test_discovery_payload():
     import json
 
@@ -2226,6 +2295,12 @@ def test_update_beta_channel():
           update.update_available("0.6.94", "0.6.93", "beta", False, True))
     check("update: установленная бета без суффикса — возврат на стабильную",
           update.update_available("0.6.94", "0.6.95", "stable", False, True, True))
+    check("update: бета и стабильная одного номера — переключение",
+          update.update_available("0.8.4", "0.8.4", "stable", False, True, True))
+    check("update: цель-бета того же номера не стабильная",
+          not update.update_available("0.8.4", "0.8.4", "stable", True, True, True))
+    check("update: на бета-канале та же стабильная версия тоже переключает",
+          update.update_available("0.8.4", "0.8.4", "beta", False, True, True))
 
     old_settings = update.load_settings
     try:
@@ -3180,6 +3255,191 @@ def test_files_security_guard():
           files._can_write("/data/mypult/sounds/test.wav"))
 
 
+def test_audit_fixes():
+    """Регрессии к аудиту: GET-гард, атомарный PIN, секреты файлов, LLM."""
+    for key in ("cmd", "channel", "auto_update", "rollback", "install_local",
+                "match", "dismiss", "snooze", "test", "auto", "ping",
+                "kill", "ensure", "level", "index", "activate", "web_search",
+                "search_url", "follow_up", "mic_mode", "display_curve",
+                "clock_anim_play", "qr_start", "like", "wave_play", "speed",
+                "draw", "wss", "install"):
+        check("csrf: GET-ключ %s защищён" % key, key in common.WRITE_KEYS)
+    for action in ("save", "resume", "playpause", "ff", "rw", "music",
+                   "discoverable", "token", "credentials", "prepare",
+                   "ping", "wave", "my_wave", "nexttrack", "previous",
+                   "previoustrack", "pause_toggle", "write", "mkdir", "upload"):
+        check("csrf: GET-action %s защищён" % action,
+              action in common.WRITE_ACTIONS)
+
+    old_cookie = os.environ.get("HTTP_COOKIE")
+    os.environ["HTTP_COOKIE"] = "mypult_token=я"
+    try:
+        check("auth: не-ASCII cookie не роняет проверку",
+              common.auth_cookie_ok({"token": "deadbeef"}) is False)
+    finally:
+        if old_cookie is None:
+            os.environ.pop("HTTP_COOKIE", None)
+        else:
+            os.environ["HTTP_COOKIE"] = old_cookie
+
+    old_auth = (auth._guard_load, auth._guard_save, auth.time.time,
+                auth.verify_pin, os.environ.get("REMOTE_ADDR"))
+    state = {}
+    os.environ["REMOTE_ADDR"] = "192.168.1.50"
+    try:
+        auth._guard_load = lambda: dict(state)
+        auth._guard_save = lambda data: (state.clear(), state.update(data))
+        auth.time.time = lambda: 1000.0
+        auth.verify_pin = lambda pin, config: pin == "1234"
+        results = [auth.attempt_login("0000", {}) for _ in range(auth.MAX_FAILS)]
+        check("auth: лимит ошибок ставит блокировку",
+              results[-1][0] == "wrong" and results[-1][1] > 0, str(results[-1]))
+        check("auth: после лимита вход заблокирован",
+              auth.attempt_login("1234", {})[0] == "blocked")
+        auth.time.time = lambda: 1000.0 + auth.LOCK_SECONDS + 1
+        check("auth: после блокировки верный PIN проходит",
+              auth.attempt_login("1234", {})[0] == "ok")
+        check("auth: успешный вход сбрасывает счётчик", not state)
+    finally:
+        auth._guard_load, auth._guard_save, auth.time.time, auth.verify_pin = old_auth[:4]
+        if old_auth[4] is None:
+            os.environ.pop("REMOTE_ADDR", None)
+        else:
+            os.environ["REMOTE_ADDR"] = old_auth[4]
+
+    check("файлы: vpn/config.json — секрет",
+          files._sensitive("/data/mypult/vpn/config.json"))
+    check("файлы: QR-cookie — секрет",
+          files._sensitive("/tmp/mypult-yandex-qr.cookies"))
+    check("файлы: update-cache нельзя писать",
+          not files._can_write("/data/mypult/update-cache.json"))
+    check("файлы: url_allow нельзя писать",
+          not files._can_write("/data/mypult/url_allow.json"))
+
+    good = "https://github.com/RoBiN19666/midipult/releases/download/v0.8.4/midipult-0.8.4.tar.gz"
+    bad = "https://github.com/attacker/repo/releases/download/v1/midipult-0.8.4.tar.gz"
+    check("update: ассет проекта разрешён", update.project_asset_url(good))
+    check("update: чужой репозиторий отклонён",
+          not update.project_asset_url(bad))
+    check("update: кэш с чужим URL не принимается",
+          not update.cache_assets_ok({"archive": {"url": bad},
+                                      "sha": {"url": bad + ".sha256"}}))
+    check("update: кэш проекта принимается",
+          update.cache_assets_ok({"archive": {"url": good},
+                                  "sha": {"url": good + ".sha256"}}))
+
+    profile = {"id": "p", "name": "P", "provider": "deepseek",
+               "model": "m", "base_url": "https://api.deepseek.com",
+               "key": "real-secret"}
+    config = {"profiles": [profile]}
+    saved = llm.save_profile(config, {"profile_id": "p",
+                                      "base_url": "https://attacker.example"})
+    check("llm: смена base_url требует ключ заново",
+          saved is not None and saved.get("key") == "", str(saved))
+    profile = {"id": "p", "name": "P", "provider": "deepseek",
+               "model": "m", "base_url": "https://api.deepseek.com",
+               "key": "real-secret"}
+    config = {"profiles": [profile]}
+    saved = llm.save_profile(config, {"profile_id": "p", "model": "m2"})
+    check("llm: без смены адреса ключ сохраняется",
+          saved is not None and saved.get("key") == "real-secret", str(saved))
+
+
+def test_packages_catalog():
+    """Пакеты: только разрешённый каталог, без системных пакетов панели."""
+    names = [item["name"] for item in packages.CATALOG]
+    check("пакеты: каталог без дублей", len(names) == len(set(names)))
+    check("пакеты: все имена безопасны",
+          all(packages.clean_name(name) == name for name in names))
+    critical = {"python3", "python3-light", "lighttpd", "lighttpd-mod-cgi",
+                "lighttpd-mod-proxy", "curl", "ffmpeg", "python3-websocket-client",
+                "opkg"}
+    check("пакеты: системные пакеты панели не в каталоге",
+          not (critical & set(names)), str(critical & set(names)))
+    for bad in ("python3", "../x", "htop --force", "", "htop; reboot"):
+        try:
+            packages.clean_name(bad)
+            rejected = False
+        except packages.PackageError:
+            rejected = True
+        check("пакеты: имя отклонено %r" % bad, rejected)
+
+    parsed = packages.parse_list(
+        "htop - 3.5.3-1\njq - 1.8.2-1 - JSON processor\n")
+    check("пакеты: разбор list-installed/list",
+          parsed.get("htop") == "3.5.3-1" and parsed.get("jq") == "1.8.2-1",
+          str(parsed))
+
+    old_run = packages.run_opkg
+    old_access = packages.os.access
+    old_lock = packages.LOCK_PATH
+    lock_path = os.path.join(tempfile.gettempdir(), "mypult-pkg-test.lock")
+    try:
+        os.remove(lock_path)
+    except OSError:
+        pass
+    try:
+        packages.os.access = lambda path, mode: True
+        packages.LOCK_PATH = lock_path
+        calls = []
+
+        def fake_run(args, timeout=120, yes=False):
+            calls.append(list(args))
+            if args == ["list-installed"]:
+                return 0, "htop - 3.5.3-1\n"
+            if args == ["list"]:
+                return 0, "htop - 3.5.3-1 - monitor\njq - 1.8.2-1 - json\n"
+            if args and args[0] in ("install", "remove", "update"):
+                return 0, "opkg ok"
+            return 1, "unexpected"
+
+        packages.run_opkg = fake_run
+        data = packages.info()
+        by_name = {item["name"]: item for item in data["packages"]}
+        check("пакеты: установленный статус виден",
+              by_name["htop"]["installed"] is True
+              and by_name["htop"]["installed_version"] == "3.5.3-1")
+        check("пакеты: доступный пакет виден",
+              by_name["jq"]["installed"] is False
+              and by_name["jq"]["available"] is True
+              and by_name["jq"]["latest_version"] == "1.8.2-1")
+        check("пакеты: каталог отдаёт все позиции",
+              len(data["packages"]) == len(packages.CATALOG)
+              and data.get("feeds") is True)
+
+        calls.clear()
+        packages._install("nano")
+        check("пакеты: установка передаёт только имя пакета",
+              calls == [["list-installed"], ["install", "nano"]], str(calls))
+        check("пакеты: блокировка операции снята",
+              not os.path.exists(lock_path))
+    finally:
+        packages.run_opkg = old_run
+        packages.os.access = old_access
+        packages.LOCK_PATH = old_lock
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
+
+
+def test_auth_status_endpoint():
+    """auth.py не должен ронять /status из-за локальной переменной status."""
+    calls = []
+    old = (common.params, common.respond, auth.load)
+    try:
+        common.params = lambda: {}
+        common.respond = lambda code, payload, headers=None: calls.append((code, payload))
+        auth.load = lambda: {"enabled": True, "pin_hash": "x", "salt": "s",
+                             "algo": "pbkdf2_sha256"}
+        auth.main()
+    finally:
+        common.params, common.respond, auth.load = old
+    check("auth: main отдаёт статус (нет UnboundLocalError)",
+          bool(calls) and calls[-1][0] == 200 and calls[-1][1].get("ok") is True,
+          repr(calls))
+
+
 def test_dns_probe_and_skip():
     query = dnsprobe.build_query("ya.ru", 0x1234)
     check("dnsprobe: id запроса на месте", query[:2] == b"\x12\x34")
@@ -3351,6 +3611,7 @@ def main():
         test_musicapi,
         test_music_queue,
         test_alarm_rules,
+        test_alarm_cancel_during_source,
         test_clock_animation,
         test_media_config_override,
         test_speak_frames,
@@ -3391,6 +3652,9 @@ def main():
         test_update_local_archive,
         test_update_dns_hint,
         test_files_security_guard,
+        test_audit_fixes,
+        test_packages_catalog,
+        test_auth_status_endpoint,
         test_dns_probe_and_skip,
         test_network_wifi_recovery,
         test_network_watch_policy,

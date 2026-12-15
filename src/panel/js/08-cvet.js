@@ -594,8 +594,18 @@
     syncLogo();
   }
 
+  // /ring_state нужен только там, где его данные видны: карточка кольца на
+  // «Дисплее»/«Главной» и 3D-станция, которая красит кольцо по железу.
+  function ringStateRelevant() {
+    if (State.tab === 'display') return true;
+    if (State.tab !== 'home') return false;
+    if (typeof homeCardVisible === 'function' && homeCardVisible('h-led')) return true;
+    return !!(window.__stationGL || window.__stationGLTF);
+  }
+
   function pollRingState() {
     if (document.hidden || State.hwPollBusy) return;
+    if (!ringStateRelevant()) return;
     if (Date.now() < State.hwHoldUntil) return;
     if (State.ledMode === 'wave' || State.ledMode === 'candle' ||
         State.ledMode === 'anim' || State.ringPreview) return;

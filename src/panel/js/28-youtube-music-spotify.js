@@ -133,6 +133,8 @@
   var extSyncAt = 0;
 
   function extSyncRemote() {
+    if (document.hidden) return;
+    if (State.tab !== 'sound' && State.tab !== 'home') return;
     if (Date.now() - extSyncAt < 5000) return;
     extSyncAt = Date.now();
     Promise.all([

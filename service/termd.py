@@ -74,14 +74,35 @@ def authorized(handler):
     if not token:
         return False, "нет токена авторизации"
     cookie = cookie_token(handler.headers.get("Cookie"))
-    if not hmac.compare_digest(cookie, token):
+    try:
+        same = hmac.compare_digest(cookie.encode("utf-8", "replace"),
+                                   token.encode("utf-8", "replace"))
+    except (TypeError, UnicodeError):
+        same = False
+    if not same:
         return False, "нужен вход по PIN"
+    handler._session_token = token
     origin = str(handler.headers.get("Origin") or "")
     if origin:
         host = str(handler.headers.get("Host") or "")
         if origin.split("//", 1)[-1] != host:
             return False, "чужой Origin"
     return True, ""
+
+
+def session_token_ok(token):
+    """Сессия PTY должна умирать после смены PIN/выхода со всех устройств."""
+    if not token:
+        return False
+    config = auth_config()
+    if not config.get("enabled"):
+        return False
+    current = str(config.get("token") or "")
+    try:
+        return hmac.compare_digest(token.encode("utf-8", "replace"),
+                                   current.encode("utf-8", "replace"))
+    except (TypeError, UnicodeError):
+        return False
 
 
 class WS:
@@ -123,6 +144,8 @@ class WS:
             length = struct.unpack("!H", self._read(2))[0]
         elif length == 127:
             length = struct.unpack("!Q", self._read(8))[0]
+        if length > 1024 * 1024:
+            raise ConnectionError("websocket frame too large")
         mask = self._read(4) if masked else b""
         payload = self._read(length) if length else b""
         if masked:
@@ -164,9 +187,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Sec-WebSocket-Accept", accept)
         self.end_headers()
         self.close_connection = True
-        self._session()
+        self._session(getattr(self, "_session_token", ""))
 
-    def _session(self):
+    def _session(self, session_token=""):
         ws = WS(self.connection)
         pid, fd = pty.fork()
         if pid == 0:  # child
@@ -178,6 +201,7 @@ class Handler(BaseHTTPRequestHandler):
         fcntl.fcntl(fd, fcntl.F_SETFL, os.O_NONBLOCK)
         decoder = __import__("codecs").getincrementaldecoder("utf-8")("replace")
         last = time.time()
+        last_auth = time.time()
         log("сессия PTY pid=%d" % pid)
         try:
             while True:
@@ -188,6 +212,14 @@ class Handler(BaseHTTPRequestHandler):
                 if time.time() - last > IDLE_TIMEOUT:
                     ws.send(0x1, "\r\n[сессия закрыта по простою]\r\n")
                     break
+                if time.time() - last_auth > 2:
+                    last_auth = time.time()
+                    if not session_token_ok(session_token):
+                        try:
+                            ws.send(0x1, "\r\n[сессия закрыта: PIN изменён]\r\n")
+                        except OSError:
+                            pass
+                        break
                 if self.connection in ready:
                     try:
                         opcode, payload = ws.recv()

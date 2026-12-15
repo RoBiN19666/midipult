@@ -140,6 +140,46 @@ def guard_success():
             _guard_save(data)
 
 
+def attempt_login(pin, config):
+    """Проверить PIN и лимит атомарно (под тем же flock).
+
+    Возвращает (status, retry): status = ok / wrong / blocked.
+    Резервирование попытки происходит до дорогого PBKDF2, поэтому
+    параллельные login не могут все пройти guard_retry() до первого fail.
+    """
+    now = time.time()
+    with _guard_lock():
+        data = _guard_load()
+        key = _guard_key()
+        entry = data.get(key) if isinstance(data.get(key), dict) else {}
+        until = float(entry.get("until") or 0)
+        if until > now:
+            return "blocked", max(0, int(until - now + 0.999))
+        if not pin or not verify_pin(pin, config):
+            first = float(entry.get("first") or 0)
+            count = int(entry.get("count") or 0)
+            if not first or now - first > FAIL_WINDOW:
+                first = now
+                count = 0
+            count += 1
+            until = now + LOCK_SECONDS if count >= MAX_FAILS else 0
+            data[key] = {"first": first, "count": count, "until": until}
+            if len(data) > MAX_IPS:
+                data = dict(list(data.items())[-MAX_IPS:])
+            try:
+                _guard_save(data)
+            except OSError:
+                pass
+            retry = max(0, int(until - now + 0.999)) if until > now else 0
+            return "wrong", retry
+        if data.pop(key, None) is not None:
+            try:
+                _guard_save(data)
+            except OSError:
+                pass
+        return "ok", 0
+
+
 def pin_hash(pin, salt, iterations=PIN_ITERATIONS):
     """PBKDF2-SHA256 вместо одного SHA-256: 4–8 цифр перебираются офлайн."""
     return hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"),
@@ -212,6 +252,14 @@ def main():
         return
 
     if common.truthy(data.get("logout")):
+        # «Заблокировать» должен отзывать украденную куку, а не только
+        # чистить её в этом браузере. Ротируем общий токен только для
+        # запросов с уже действующей кукой (иначе это был бы чужой DoS).
+        config = load()
+        if config.get("enabled") and common.auth_cookie_ok(config):
+            config["token"] = new_token()
+            config["token_random"] = True
+            save(config)
         common.respond(200, {"ok": True, "authed": False},
                        [cookie_header("", 0)])
         return
@@ -225,15 +273,13 @@ def main():
         if not config.get("enabled"):
             common.fail(400, "PIN не включён")
             return
-        retry = guard_retry()
-        if retry:
+        outcome, retry = attempt_login(pin, config)
+        if outcome == "blocked":
             common.fail(429, "Слишком много попыток. Подождите %d с" % retry)
             return
-        if not pin or not verify_pin(pin, config):
-            retry = guard_fail()
+        if outcome == "wrong":
             common.fail(403, "Неверный PIN" + (". Блокировка на %d с" % retry if retry else ""))
             return
-        guard_success()
         # Старые установки хранили токен, выведенный из хеша PIN. После
         # первого удачного входа меняем его на случайный: утечка auth.json
         # больше не даёт вечную куку.

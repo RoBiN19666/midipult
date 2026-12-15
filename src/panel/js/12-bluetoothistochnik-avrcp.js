@@ -31,6 +31,13 @@
     return !State.stationActive;
   }
 
+  // Пока телефон не отдаёт AVRCP-состояние, он не может быть источником:
+  // опрашиваем BlueZ раз в 2 с только когда данные есть, иначе реже, чтобы
+  // не дёргать dbus впустую. При появлении AVRCP частота возвращается.
+  function btPollDelay() {
+    return State.btPlayer && State.btPlayer.avrcp ? 2000 : 10000;
+  }
+
   function applyBtPlayer() {
     var bt = State.btPlayer || {};
     var track = bt.track || {};
@@ -436,7 +443,7 @@ function applyState(data) {
     stopPlayerPoll();
     if (State.tab !== 'sound' && State.tab !== 'home') return;
     lastPlayerPoll = Date.now();
-    btPollAt = 0;
+    btPollAt = Date.now();
     btPoll();
     refreshPlayer();
     loadLiked();
@@ -448,7 +455,7 @@ function applyState(data) {
       if (document.hidden) return;
       // Телефон играет мимо станции: Glagol о нём не знает, поэтому
       // состояние спрашиваем у BlueZ отдельно, раз в 2 секунды.
-      if (Date.now() - btPollAt > 2000) {
+      if (Date.now() - btPollAt > btPollDelay()) {
         btPollAt = Date.now();
         var wasBt = btActive();
         btPoll().then(function () {
@@ -578,4 +585,3 @@ function applyState(data) {
       });
     }, 150);
   }
-

@@ -2868,6 +2868,27 @@ html:not(.touch-ui) .tab[aria-pressed="true"]:hover{
   .term-dlg{width:100vw;height:100dvh;border-radius:0;border:0}
   .term-dlg-head b{font-size:13px}
 }
+/* Пакеты Entware: карточка «Система → Пакеты». */
+.pkg-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;max-height:420px;overflow:auto}
+.pkg-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  padding:9px 10px;border:1px solid var(--stroke);border-radius:var(--r10);
+  background:rgba(255,255,255,.03);min-width:0}
+.pkg-row.installed{border-color:rgba(34,211,238,.38)}
+.pkg-main{min-width:0;flex:1 1 auto}
+.pkg-name{font-weight:700;font-size:var(--fs-13)}
+.pkg-cat{margin-left:6px;padding:1px 6px;border:1px solid var(--stroke);border-radius:999px;
+  color:var(--muted);font-size:var(--fs-10);font-weight:500;vertical-align:1px}
+.pkg-desc{margin-top:3px;color:var(--muted);font-size:var(--fs-12);overflow-wrap:anywhere}
+.pkg-meta{margin-top:3px;color:var(--muted);font-size:var(--fs-11);font-family:ui-monospace,monospace}
+.pkg-meta.ok{color:#67e8c7}
+.pkg-actions{display:flex;gap:6px;flex:0 0 auto}
+@media (max-width:640px){
+  .pkg-row{flex-direction:column}
+  .pkg-actions{width:100%}
+  .pkg-actions .btn{flex:1 1 auto}
+}
+body.light .pkg-row{background:rgba(76,62,48,.035)}
+body.light .pkg-meta.ok{color:#0f766e}
 /* Положение меню: только для мыши и достаточно широкого экрана.
    На телефоне и тач-планшете правила не применяются. */
 @media(min-width:761px){
@@ -4099,8 +4120,9 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       <button class="btn sm ghost" id="btnLayoutDelete">Удалить</button>
     </div>
     <div class="row" style="margin-top:8px">
-      <input id="layoutName" class="net-input" maxlength="40" placeholder="Название пресета">
-      <button class="btn sm primary" id="btnLayoutSave">Сохранить текущую</button>
+      <input id="layoutName" class="net-input" maxlength="40"
+             placeholder="Название; пусто — обновить выбранный">
+      <button class="btn sm primary" id="btnLayoutSave">Сохранить</button>
     </div>
     <div class="seg-note" id="layoutStatus" style="margin-top:8px">Пресетов пока нет.</div>
   </section>
@@ -4126,6 +4148,25 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
       <input type="file" id="backupFile" accept="application/json,.json" hidden>
     </div>
     <div class="seg-note" style="margin-top:8px">В файле есть ключи и подписки — храните его отдельно.</div>
+  </section>
+
+  <!-- ───────── пакеты Entware ───────── -->
+  <section class="card c-sys" data-group="system" aria-labelledby="h-packages">
+    <h2 id="h-packages"><span class="dot"></span>Пакеты</h2>
+    <div class="seg-note" style="margin-top:8px">
+      Дополнительные утилиты из Entware через штатный <b>opkg</b>. Доступен только
+      проверенный список; системные пакеты панели в него не входят.
+    </div>
+    <div class="row" style="margin-top:10px">
+      <input id="pkgSearch" class="net-input" type="search" placeholder="Поиск: htop, jq, nano…"
+             autocomplete="off" aria-label="Поиск пакета">
+      <button class="btn sm ghost" id="btnPkgRefresh" type="button">Обновить статус</button>
+      <button class="btn sm ghost" id="btnPkgUpdate" type="button"
+              title="Выполнить opkg update — обновить списки доступных пакетов">Обновить каталог</button>
+    </div>
+    <div class="seg-note" id="pkgStatus" style="margin-top:8px">Загружаю…</div>
+    <div id="pkgList" class="pkg-list"></div>
+    <pre class="log" id="pkgLog" style="margin-top:10px" hidden></pre>
   </section>
 
   <!-- ───────── звуки ───────── -->
@@ -6011,8 +6052,18 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
     syncLogo();
   }
 
+  // /ring_state нужен только там, где его данные видны: карточка кольца на
+  // «Дисплее»/«Главной» и 3D-станция, которая красит кольцо по железу.
+  function ringStateRelevant() {
+    if (State.tab === 'display') return true;
+    if (State.tab !== 'home') return false;
+    if (typeof homeCardVisible === 'function' && homeCardVisible('h-led')) return true;
+    return !!(window.__stationGL || window.__stationGLTF);
+  }
+
   function pollRingState() {
     if (document.hidden || State.hwPollBusy) return;
+    if (!ringStateRelevant()) return;
     if (Date.now() < State.hwHoldUntil) return;
     if (State.ledMode === 'wave' || State.ledMode === 'candle' ||
         State.ledMode === 'anim' || State.ringPreview) return;
@@ -9145,6 +9196,13 @@ body.light .term-dlg-head .seg-note{color:#7a7064}
     return !State.stationActive;
   }
 
+  // Пока телефон не отдаёт AVRCP-состояние, он не может быть источником:
+  // опрашиваем BlueZ раз в 2 с только когда данные есть, иначе реже, чтобы
+  // не дёргать dbus впустую. При появлении AVRCP частота возвращается.
+  function btPollDelay() {
+    return State.btPlayer && State.btPlayer.avrcp ? 2000 : 10000;
+  }
+
   function applyBtPlayer() {
     var bt = State.btPlayer || {};
     var track = bt.track || {};
@@ -9550,7 +9608,7 @@ function applyState(data) {
     stopPlayerPoll();
     if (State.tab !== 'sound' && State.tab !== 'home') return;
     lastPlayerPoll = Date.now();
-    btPollAt = 0;
+    btPollAt = Date.now();
     btPoll();
     refreshPlayer();
     loadLiked();
@@ -9562,7 +9620,7 @@ function applyState(data) {
       if (document.hidden) return;
       // Телефон играет мимо станции: Glagol о нём не знает, поэтому
       // состояние спрашиваем у BlueZ отдельно, раз в 2 секунды.
-      if (Date.now() - btPollAt > 2000) {
+      if (Date.now() - btPollAt > btPollDelay()) {
         btPollAt = Date.now();
         var wasBt = btActive();
         btPoll().then(function () {
@@ -9692,7 +9750,6 @@ function applyState(data) {
       });
     }, 150);
   }
-
   /* ─────────── микрофон ─────────── */
   var listening = false;
   var listenCtrl = null;
@@ -11211,6 +11268,8 @@ function applyState(data) {
       refreshPlayer(true);
       syncHomePlayer();
       syncHomeAlarm();
+      if (typeof loadPackages === 'function' && typeof homeCardVisible === 'function' &&
+          homeCardVisible('h-packages')) loadPackages();
     } else if (name === 'display') {
       loadRingBrightness();
       loadDisplayState();
@@ -11236,6 +11295,7 @@ function applyState(data) {
       loadSounds();
       refreshSystem();
       loadCharts();
+      if (typeof loadPackages === 'function') loadPackages(true);
     } else if (name === 'scenarios') {
       loadScenarios();
       loadSounds();
@@ -11464,6 +11524,8 @@ function applyState(data) {
       btn.setAttribute('aria-pressed', String(btn.dataset.tab === name));
     });
     State.tab = name;
+    // 3D-станция на главной просыпается только когда её вкладка активна.
+    if (typeof stationWake === 'function') stationWake();
     loadTabData(name);
     if (name === 'home' && typeof loadHomePinnedData === 'function') {
       loadHomePinnedData();
@@ -12554,6 +12616,8 @@ function applyState(data) {
   var extSyncAt = 0;
 
   function extSyncRemote() {
+    if (document.hidden) return;
+    if (State.tab !== 'sound' && State.tab !== 'home') return;
     if (Date.now() - extSyncAt < 5000) return;
     extSyncAt = Date.now();
     Promise.all([
@@ -16107,8 +16171,10 @@ function applyState(data) {
     }
     var current = (data && data.current) || State.version || '—';
     var installedBeta = !!(data && data.installed_prerelease);
+    var sameVersionSwitch = !!(installedBeta && data && !data.prerelease && data.latest &&
+      versionCmp(current, data.latest) === 0);
     var downgrade = !!(installedBeta && data && !data.prerelease && data.latest &&
-      versionCmp(current, data.latest) > 0);
+      versionCmp(current, data.latest) >= 0);
     el.updCurrent.textContent = 'v' + current + (installedBeta ? ' · бета' : '');
     if (data && data.checked_at) {
       el.updChecked.textContent = 'проверено ' + formatUpdateTime(data.checked_at);
@@ -16133,7 +16199,8 @@ function applyState(data) {
     }
     el.updNew.hidden = false;
     el.updNewTitle.textContent = downgrade
-      ? 'Возврат на стабильную версию v' + data.latest +
+      ? (sameVersionSwitch ? 'Доступна стабильная версия v' : 'Возврат на стабильную версию v') +
+        data.latest +
         (data.published_at ? ' · ' + formatUpdateTime(Date.parse(data.published_at) / 1000) : '')
       : 'Доступна версия v' + data.latest +
         (data.prerelease ? ' (бета)' : '') +
@@ -16142,7 +16209,9 @@ function applyState(data) {
     el.updState.textContent = downgrade
       ? 'Сейчас бета v' + current + ' · стабильная v' + data.latest
       : 'Есть обновление: v' + current + ' → v' + data.latest;
-    el.btnUpdateApply.textContent = downgrade ? 'Вернуться на стабильную' : 'Обновить';
+    el.btnUpdateApply.textContent = downgrade
+      ? (sameVersionSwitch ? 'Перейти на стабильную' : 'Вернуться на стабильную')
+      : 'Обновить';
     el.updHint.textContent = updateDismissed(data.latest) ? 'уведомление отключено' : '';
   }
 
@@ -16173,7 +16242,7 @@ function applyState(data) {
     if (!data || !data.update_available) return;
     // С беты на более старую стабильную — не навязываем окном, только в карточке.
     if (data.installed_prerelease && !data.prerelease &&
-        versionCmp(data.current, data.latest) > 0) return;
+        versionCmp(data.current, data.latest) >= 0) return;
     if (updateDismissed(data.latest) || State.updateRunning) return;
     var prompted = store.get(UPDATE_PROMPT_KEY, {}) || {};
     var today = new Date().toISOString().slice(0, 10);
@@ -16203,7 +16272,11 @@ function applyState(data) {
   function setUpdateChannel(value) {
     return cgi('update.py', { channel: value }, { timeout: 25000 }).then(function (data) {
       renderUpdateInfo(data);
-      toast(value === 'beta' ? 'Канал: бета' : 'Канал: стабильный', 'ok');
+      var note = value === 'beta' ? 'Канал: бета' : 'Канал: стабильный';
+      if (value === 'stable' && data && data.update_available && data.latest) {
+        note += ' · доступна v' + data.latest;
+      }
+      toast(note, 'ok');
     }).catch(function (err) {
       toast('Канал: ' + err.message, 'bad');
       loadUpdateInfo(true);
@@ -17493,6 +17566,182 @@ function applyState(data) {
     markActiveChip();
   }
 
+  /* ───────── пакеты Entware ───────── */
+  var PkgState = { packages: [], busy: false, remoteBusy: false, loaded: false };
+
+  function pkgShowLog(text) {
+    if (!el.pkgLog) return;
+    var value = String(text || '').trim();
+    el.pkgLog.textContent = value;
+    el.pkgLog.hidden = !value;
+  }
+
+  function pkgSetStatus(text) {
+    if (el.pkgStatus) el.pkgStatus.textContent = text;
+  }
+
+  function pkgRender() {
+    if (!el.pkgList) return;
+    var query = String((el.pkgSearch && el.pkgSearch.value) || '').trim().toLowerCase();
+    var items = PkgState.packages.filter(function (item) {
+      if (!query) return true;
+      return (item.name + ' ' + item.description + ' ' + item.category)
+        .toLowerCase().indexOf(query) >= 0;
+    });
+    el.pkgList.innerHTML = '';
+    if (!PkgState.loaded) return;
+    if (!items.length) {
+      var empty = document.createElement('div');
+      empty.className = 'seg-note';
+      empty.textContent = query ? 'Ничего не найдено.' : 'Каталог пуст.';
+      el.pkgList.appendChild(empty);
+      return;
+    }
+    items.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'pkg-row' + (item.installed ? ' installed' : '');
+
+      var main = document.createElement('div');
+      main.className = 'pkg-main';
+      var name = document.createElement('div');
+      name.className = 'pkg-name';
+      name.textContent = item.name;
+      var category = document.createElement('span');
+      category.className = 'pkg-cat';
+      category.textContent = item.category || '';
+      name.appendChild(category);
+      main.appendChild(name);
+      var desc = document.createElement('div');
+      desc.className = 'pkg-desc';
+      desc.textContent = item.description || '';
+      main.appendChild(desc);
+      var meta = document.createElement('div');
+      meta.className = 'pkg-meta' + (item.installed ? ' ok' : '');
+      if (item.installed) {
+        meta.textContent = 'Установлен' +
+          (item.installed_version ? ' · ' + item.installed_version : '');
+      } else if (item.available) {
+        meta.textContent = 'Доступен' +
+          (item.latest_version ? ' · ' + item.latest_version : '');
+      } else {
+        meta.textContent = 'Нет в текущем списке Entware';
+      }
+      main.appendChild(meta);
+      row.appendChild(main);
+
+      var actions = document.createElement('div');
+      actions.className = 'pkg-actions';
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn sm' + (item.installed ? ' ghost danger' : '');
+      if (item.installed) {
+        button.textContent = 'Удалить';
+        button.onclick = function () { pkgConfirm('remove', item); };
+      } else if (item.available) {
+        button.textContent = 'Установить';
+        button.onclick = function () { pkgConfirm('install', item); };
+      } else {
+        button.textContent = 'Недоступен';
+        button.disabled = true;
+      }
+      if (PkgState.busy || PkgState.remoteBusy) button.disabled = true;
+      actions.appendChild(button);
+      row.appendChild(actions);
+      el.pkgList.appendChild(row);
+    });
+  }
+
+  function loadPackages(force) {
+    if (!el.pkgList || PkgState.busy) return Promise.resolve(null);
+    if (!force && PkgState.loaded) return Promise.resolve(null);
+    pkgSetStatus('Загружаю список пакетов…');
+    return cgi('packages.py', {}, { timeout: 45000, silent: true }).then(function (data) {
+      PkgState.packages = (data && data.packages) || [];
+      PkgState.remoteBusy = !!(data && data.busy);
+      PkgState.loaded = true;
+      var installed = PkgState.packages.filter(function (item) {
+        return item.installed;
+      }).length;
+      if (data && data.error) {
+        pkgSetStatus(data.error);
+      } else if (PkgState.remoteBusy) {
+        pkgSetStatus('Другая операция с пакетами уже выполняется…');
+      } else {
+        pkgSetStatus('Установлено из каталога: ' + installed + ' из ' +
+          PkgState.packages.length + '. Пакеты ставятся через opkg Entware.');
+      }
+      if (data && data.error) pkgShowLog(data.error);
+      pkgRender();
+      return data;
+    }).catch(function (err) {
+      PkgState.loaded = true;
+      PkgState.remoteBusy = false;
+      pkgSetStatus('Не удалось прочитать пакеты: ' + err.message);
+      pkgShowLog((err.data && err.data.log) || '');
+      pkgRender();
+      return null;
+    });
+  }
+
+  function pkgOperate(action, name) {
+    if (PkgState.busy || PkgState.remoteBusy) return;
+    PkgState.busy = true;
+    pkgShowLog('');
+    if (action === 'update') pkgSetStatus('Обновляю списки Entware…');
+    else if (action === 'install') pkgSetStatus('Устанавливаю «' + name + '»…');
+    else pkgSetStatus('Удаляю «' + name + '»…');
+    pkgRender();
+    var payload = {};
+    payload[action] = name || 1;
+    return cgi('packages.py', payload, { timeout: 320000, silent: true }).then(function (data) {
+      PkgState.busy = false;
+      pkgShowLog(data && data.log);
+      if (action === 'update') toast('Списки Entware обновлены', 'ok');
+      else if (action === 'install') toast('Пакет установлен: ' + name, 'ok');
+      else toast('Пакет удалён: ' + name, 'ok');
+      return loadPackages(true);
+    }).catch(function (err) {
+      PkgState.busy = false;
+      pkgSetStatus('Ошибка: ' + err.message);
+      pkgShowLog((err.data && err.data.log) || err.message);
+      toast('Пакеты: ' + err.message, 'bad');
+      pkgRender();
+    });
+  }
+
+  function pkgConfirm(action, item) {
+    if (action === 'update') {
+      askConfirm('Обновить списки доступных пакетов Entware? Это может занять время и изменит доступные версии.',
+        { yes: 'Обновить', danger: false }).then(function (ok) {
+        if (ok) pkgOperate('update');
+      });
+      return;
+    }
+    var name = item && item.name || '';
+    var message = action === 'remove'
+      ? 'Удалить пакет «' + name + '»? Зависимые пакеты удаляться не будут; opkg может отказать.'
+      : 'Установить пакет «' + name + '» из Entware?';
+    askConfirm(message, { yes: action === 'remove' ? 'Удалить' : 'Установить',
+      danger: action === 'remove' }).then(function (ok) {
+      if (ok) pkgOperate(action, name);
+    });
+  }
+
+  function initPackages() {
+    if (!el.pkgList) return;
+    if (el.btnPkgRefresh) {
+      el.btnPkgRefresh.addEventListener('click', function () { loadPackages(true); });
+    }
+    if (el.btnPkgUpdate) {
+      el.btnPkgUpdate.addEventListener('click', function () {
+        if (!PkgState.busy && !PkgState.remoteBusy) pkgConfirm('update');
+      });
+    }
+    if (el.pkgSearch) {
+      el.pkgSearch.addEventListener('input', pkgRender);
+    }
+    pkgRender();
+  }
   /* ─────────── волна сервисов ─────────── */
   function waveStop() {
     return cgi('wave.py', { action: 'stop' }, { timeout: 30000 }).then(function () {
@@ -17529,6 +17778,79 @@ function applyState(data) {
   /* ─────────── главная: 3D-станция ─────────── */
   var homeRingDots = [];
   var homeRingAngle = 0;
+
+  // 3D-станция (WebGL/GLTF и 2D-заглушка) рисует только когда реально видна:
+  // активна вкладка «Главная», страница не в фоне, canvas в пределах экрана.
+  // Раньше проверялся только document.hidden, и на других вкладках rAF
+  // продолжал крутиться вхолостую. При возврате на главную рендер будят
+  // showTab, visibilitychange и IntersectionObserver.
+  var stationRender = {
+    draw: null, stage: null, frameId: 0, bound: false,
+    observer: null, onScreen: true
+  };
+
+  function stationStageVisible() {
+    if (State.tab !== 'home' || document.hidden) return false;
+    if (!stationRender.onScreen) return false;
+    var stage = stationRender.stage || document.getElementById('stationStage');
+    if (!stage) return false;
+    if (stage.getClientRects && stage.getClientRects().length === 0) return false;
+    var rect = stage.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function stationFrame(now) {
+    stationRender.frameId = 0;
+    var draw = stationRender.draw;
+    if (!draw || !stationStageVisible()) return;
+    try {
+      draw(now);
+    } catch (err) {
+      // Ошибка рендера не должна ронять панель и крутить rAF вечно.
+      console.warn('Station render failed', err);
+      stationRender.draw = null;
+      stationShowFallback();
+      return;
+    }
+    if (stationRender.draw === draw) stationWake();
+  }
+
+  function stationWake() {
+    if (!stationRender.draw || stationRender.frameId) return;
+    if (!stationStageVisible()) return;
+    stationRender.frameId = requestAnimationFrame(stationFrame);
+  }
+
+  function stationBindRender(draw, stage) {
+    stationRender.draw = draw;
+    stationRender.stage = stage;
+    if (!stationRender.bound) {
+      stationRender.bound = true;
+      document.addEventListener('visibilitychange', function () {
+        // После возврата из фона IntersectionObserver пришлёт актуальное
+        // состояние сам; до этого считаем сцену видимой.
+        stationRender.onScreen = true;
+        stationWake();
+      });
+      window.addEventListener('resize', stationWake);
+      if (window.IntersectionObserver) {
+        stationRender.observer = new IntersectionObserver(function (entries) {
+          var entry = entries && entries[entries.length - 1];
+          stationRender.onScreen = !entry || !!entry.isIntersecting;
+          stationWake();
+        }, { threshold: 0.01 });
+        stationRender.observer.observe(stage);
+      }
+    }
+    stationWake();
+  }
+
+  function stationShowFallback() {
+    var stage = document.getElementById('stationStage');
+    if (stage) stage.classList.remove('gl-on');
+    var fallback = document.getElementById('stationFallback');
+    if (fallback) fallback.hidden = false;
+  }
 
   function drawHomeScreen() {
     var canvas = document.getElementById('homeScreen');
@@ -17598,7 +17920,14 @@ function applyState(data) {
     var canvas = document.getElementById('stationGL');
     var stage = document.getElementById('stationStage');
     if (!canvas || !stage) return false;
-    var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    var renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    } catch (err) {
+      // WebGL недоступен/заблокирован: caller попробует 2D-заглушку.
+      console.warn('WebGLRenderer не создан', err);
+      return false;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(stage.clientWidth || 600, stage.clientHeight || 500, false);
     if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
@@ -17932,8 +18261,7 @@ function applyState(data) {
       stage.classList.add('gl-on');
       var last = 0;
       function frame(now) {
-        requestAnimationFrame(frame);
-        if (document.hidden || now - last < 33) return;
+        if (now - last < 33) return;
         last = now;
         camera.position.set(
           Math.sin(state.yaw) * state.distance,
@@ -17943,14 +18271,20 @@ function applyState(data) {
         camera.lookAt(0, 0, 0);
         renderer.render(scene, camera);
       }
-      requestAnimationFrame(frame);
+      stationBindRender(frame, stage);
       drawHomeScreen();
       syncHomeRing();
       everyHome(1000, drawHomeScreen);
       everyHome(130, syncHomeRing);
     }, undefined, function (error) {
       console.warn('GLTF load failed', error);
-      stage.classList.remove('gl-on');
+      // Модель не загрузилась — пробуем 2D-заглушку, иначе показываем
+      // сообщение. Рендерер освобождаем, чтобы не держать контекст.
+      try { renderer.dispose(); } catch (e) {}
+      if (window.__stationGLTF && window.__stationGLTF.renderer === renderer) {
+        window.__stationGLTF = null;
+      }
+      startStation2D();
     });
     return true;
   }
@@ -18139,8 +18473,7 @@ function applyState(data) {
     else window.addEventListener('resize', resize);
     var last = 0;
     function frame(now) {
-      requestAnimationFrame(frame);
-      if (document.hidden || now - last < 33) return;
+      if (now - last < 33) return;
       last = now;
       if (canvas.width !== Math.round(stage.getBoundingClientRect().width * Math.min(window.devicePixelRatio || 1, 1.75))) {
         resize();
@@ -18157,7 +18490,7 @@ function applyState(data) {
       gl.uniform3f(state.uRing, state.ring[0], state.ring[1], state.ring[2]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    requestAnimationFrame(frame);
+    stationBindRender(frame, stage);
     return true;
   }
 
@@ -18278,19 +18611,50 @@ function applyState(data) {
     }
   }
 
+  function startStation2D() {
+    if (window.__stationGL) return true;
+    var started = false;
+    try {
+      started = initStationGL();
+    } catch (err) {
+      console.warn('2D station init failed', err);
+      started = false;
+    }
+    if (!started) {
+      // Частично созданное состояние не должно мешать повторной попытке.
+      window.__stationGL = null;
+      stationShowFallback();
+      return false;
+    }
+    drawHomeScreen();
+    syncHomeRing();
+    everyHome(1000, drawHomeScreen);
+    everyHome(130, syncHomeRing);
+    return true;
+  }
+
   function initStation3D() {
     var stage = document.getElementById('stationStage');
     if (!stage) return;
-    if (initStationGLTF()) return;
-    if (initStationGL()) {
-      drawHomeScreen();
-      syncHomeRing();
-      everyHome(1000, drawHomeScreen);
-      everyHome(130, syncHomeRing);
-      return;
+    var started = false;
+    try {
+      started = initStationGLTF();
+    } catch (err) {
+      // Инициализация WebGL/GLTF не должна прерывать остальную панель.
+      console.warn('3D station init failed', err);
+      started = false;
     }
-    var fallback = document.getElementById('stationFallback');
-    if (fallback) fallback.hidden = false;
+    if (started) return;
+    // Неудачная попытка могла успеть создать рендерер — освобождаем его,
+    // прежде чем пробовать 2D-заглушку.
+    var state = window.__stationGLTF;
+    if (state) {
+      if (state.renderer && state.renderer.dispose) {
+        try { state.renderer.dispose(); } catch (e) {}
+      }
+      window.__stationGLTF = null;
+    }
+    startStation2D();
   }
 
   function syncHomePlayer() {
@@ -18446,6 +18810,13 @@ function applyState(data) {
         State.homeLlm = data || {};
         if (State.homeExtra === 'ai') renderHomeExtra();
       }).catch(function () {});
+    }
+    if (kind === 'alarm') {
+      // На главной будильник опрашивается только пока его данные видны
+      // (быстрая карточка или закреплённая карточка будильников), поэтому
+      // при переключении на него обновляем список сразу.
+      if (typeof loadAlarms === 'function') loadAlarms(true);
+      return Promise.resolve();
     }
     return Promise.resolve();
   }
@@ -18785,6 +19156,14 @@ function applyState(data) {
     saveBtn.addEventListener('click', function () {
       var name = (nameInput.value || '').trim();
       if (!name) {
+        // Пустое имя — обновляем выбранный пресет, а не заставляем вводить
+        // название заново. Если пресетов для этого режима ещё нет —
+        // по-прежнему просим название нового.
+        var selected = current();
+        if (selected) {
+          savePreset(selected.name, selected.id, true);
+          return;
+        }
         status.textContent = 'Введите название пресета';
         nameInput.focus();
         return;
@@ -18946,6 +19325,7 @@ function applyState(data) {
       'displayAuto', 'displayAutoStatus', 'btnDisplayCurve', 'curveDlg', 'curveCanvas', 'curveRows',
       'btnCurveClose', 'btnCurveAdd', 'btnCurveReset', 'btnCurveSave',
       'btnSpeed', 'btnBackup', 'backupFile',
+      'pkgSearch', 'btnPkgRefresh', 'btnPkgUpdate', 'pkgStatus', 'pkgList', 'pkgLog',
       'rebootDlg', 'btnCloseReboot', 'rebootStatus', 'rebootBar', 'rebootTime',
       'confirmDlg', 'confirmText', 'btnConfirmNo', 'btnConfirmYes',
       'updCurrent', 'updChecked', 'updNew', 'updNewTitle', 'updNotes', 'updHint',
@@ -18992,8 +19372,15 @@ function applyState(data) {
     loadAlarms(true);
     clockAnimBind();
     renderClockAnimList();
+    function alarmPollNeeded() {
+      if (document.hidden) return false;
+      if (State.tab === 'sound') return true;
+      if (State.tab !== 'home') return false;
+      if (State.homeExtra === 'alarm') return true;
+      return typeof homeCardVisible === 'function' && homeCardVisible('h-alarm');
+    }
     setInterval(function () {
-      if ((State.tab === 'sound' || State.tab === 'home') && !document.hidden) loadAlarms(true);
+      if (alarmPollNeeded()) loadAlarms(true);
     }, 5000);
     tickClock();
     setInterval(tickClock, 1000);
@@ -19041,6 +19428,7 @@ function applyState(data) {
     enhanceSelects();
     loadAuth();
     initCardDrag();
+    initPackages();
     if (typeof initHomePins === 'function') initHomePins();
     initLayoutPresets();
     schedulePack();
@@ -19067,10 +19455,22 @@ function applyState(data) {
     log('app', 'Пульт запущен', navigator.userAgent);
   }
 
+  // body.booting снимается в любом случае: даже если инициализация упала
+  // (например, WebGL недоступен), панель не должна остаться невидимой.
+  function startPanel() {
+    try {
+      init();
+    } catch (err) {
+      console.error('Ошибка инициализации панели', err);
+    } finally {
+      document.body.classList.remove('booting');
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+    document.addEventListener('DOMContentLoaded', startPanel);
   } else {
-    init();
+    startPanel();
   }
 })();
 </script>

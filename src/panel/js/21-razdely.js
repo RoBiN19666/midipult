@@ -62,6 +62,8 @@
       refreshPlayer(true);
       syncHomePlayer();
       syncHomeAlarm();
+      if (typeof loadPackages === 'function' && typeof homeCardVisible === 'function' &&
+          homeCardVisible('h-packages')) loadPackages();
     } else if (name === 'display') {
       loadRingBrightness();
       loadDisplayState();
@@ -87,6 +89,7 @@
       loadSounds();
       refreshSystem();
       loadCharts();
+      if (typeof loadPackages === 'function') loadPackages(true);
     } else if (name === 'scenarios') {
       loadScenarios();
       loadSounds();
@@ -315,6 +318,8 @@
       btn.setAttribute('aria-pressed', String(btn.dataset.tab === name));
     });
     State.tab = name;
+    // 3D-станция на главной просыпается только когда её вкладка активна.
+    if (typeof stationWake === 'function') stationWake();
     loadTabData(name);
     if (name === 'home' && typeof loadHomePinnedData === 'function') {
       loadHomePinnedData();

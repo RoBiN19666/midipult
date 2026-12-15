@@ -18,6 +18,8 @@ import re
 import urllib.parse
 import urllib.request
 
+import common
+
 UA = "MidiPult/1.0 (+https://github.com/RoBiN19666/midipult)"
 MAX_RESULTS = 5
 MAX_PAGE = 400_000
@@ -32,7 +34,8 @@ def _fetch(url, timeout=8, accept="application/json"):
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.6",
         "Accept": accept,
     })
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with common.open_checked(request, timeout=timeout, allow_http=True,
+                             allow_private=True, allow_loopback=False) as response:
         return response.read(MAX_PAGE).decode("utf-8", "replace")
 
 

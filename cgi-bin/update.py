@@ -51,12 +51,24 @@ ASSET_HOSTS = frozenset({
     "objects.githubusercontent.com",
     "codeload.github.com",
 })
+PROJECT_ASSET_PREFIX = "/RoBiN19666/midipult/releases/download/"
+
+
+def project_asset_url(url):
+    """URL ассета должен вести на релиз именно этого проекта."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    return (parsed.scheme == "https"
+            and parsed.hostname == "github.com"
+            and parsed.path.startswith(PROJECT_ASSET_PREFIX))
 
 
 def asset_guard(url):
-    """Только https и только хосты GitHub для архива/SHA."""
+    """Только https и только файлы релиза MidiPult для архива/SHA."""
     parsed = urllib.parse.urlsplit(str(url or "").strip())
-    if parsed.scheme != "https" or parsed.hostname not in ASSET_HOSTS:
+    if not project_asset_url(url):
         raise ValueError("недопустимый хост обновления")
     return common.url_guard(url, allow_http=False, allow_private=False,
                            allow_loopback=False)
@@ -151,10 +163,11 @@ def set_auto_update(value):
     return enabled
 
 
-def wanted_update(target, current, chan, current_beta=False):
+def wanted_update(target, current, chan, current_beta=False, target_beta=False):
     """Нужно ли ставить target: новее или возврат с беты на стабильную."""
     if not target:
         return False
+    target_beta = bool(target_beta or is_prerelease(target))
     if newer(target, current):
         return True
     # Возврат на стабильную: текущая версия новее стабильной (бета 0.7.0
@@ -162,14 +175,22 @@ def wanted_update(target, current, chan, current_beta=False):
     # если установка шла старым update.py, поэтому сравниваем версии.
     if chan == "stable" and newer(current, target):
         return True
-    return (chan == "stable" and (is_prerelease(current) or current_beta)
-            and version_key(target) != version_key(current))
+    # Флаг current_beta — единственный способ отличить бету 0.8.4 от
+    # стабильной 0.8.4, когда строка версии одинаковая. Если тот же номер
+    # уже выпущен стабильным релизом, переустанавливаем его даже на
+    # бета-канале: иначе установка навсегда останется «бетой» 0.8.4.
+    # Более старые версии на бета-канале по-прежнему не откатываем.
+    if not target_beta and current_beta and version_key(target) == version_key(current):
+        return True
+    return False
 
 
 def update_available(target, current, chan, prerelease, has_assets,
                      current_beta=False):
     """Есть ли куда обновляться и есть ли для этого архив."""
-    return bool(has_assets) and wanted_update(target, current, chan, current_beta)
+    return bool(has_assets) and wanted_update(
+        target, current, chan, current_beta,
+        bool(prerelease or is_prerelease(target)))
 
 
 def load_cache():
@@ -179,6 +200,20 @@ def load_cache():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def cache_assets_ok(cache):
+    """Кэш с непустыми ассетами должен ссылаться только на релиз проекта."""
+    if not isinstance(cache, dict):
+        return False
+    archive = cache.get("archive")
+    sha = cache.get("sha")
+    if not archive and not sha:
+        return True
+    for item in (archive, sha):
+        if not isinstance(item, dict) or not project_asset_url(item.get("url")):
+            return False
+    return True
 
 
 def release_version(item):
@@ -273,14 +308,18 @@ def check(force=False):
     # Без этого панель до суток уверяет, что новее прошлого релиза ничего нет.
     stale = (now - cached_at >= CACHE_TTL
              or newer(current, cache.get("version"))
-             or (cache.get("channel") or "stable") != chan)
+             or (cache.get("channel") or "stable") != chan
+             or not cache_assets_ok(cache))
     if cache and not force and not stale:
         cached = dict(cache)
         cached["current"] = current
         cached["channel"] = chan
         cached["cached"] = True
         has_assets = bool(cached.get("archive") and cached.get("sha"))
-        wanted = wanted_update(cached.get("version"), current, chan, current_beta)
+        wanted = wanted_update(
+            cached.get("version"), current, chan, current_beta,
+            bool(cached.get("prerelease") or
+                 is_prerelease(cached.get("version"))))
         cached["update_available"] = wanted and has_assets
         cached["error"] = ("" if has_assets or not wanted
                            else "В релизе панели нет архива обновления")
@@ -290,7 +329,9 @@ def check(force=False):
         release = fetch_release(chan)
         archive, sha = release_assets(release, release["version"])
         has_assets = bool(archive and sha)
-        wanted = wanted_update(release["version"], current, chan, current_beta)
+        wanted = wanted_update(
+            release["version"], current, chan, current_beta,
+            bool(release.get("prerelease")))
         available = wanted and has_assets
         data = {
             "ok": True,
@@ -323,7 +364,7 @@ def check(force=False):
             pass
         return data
     except Exception as exc:  # noqa: BLE001
-        if cache:
+        if cache and cache_assets_ok(cache):
             stale = dict(cache)
             stale["current"] = current
             stale["channel"] = chan
@@ -358,6 +399,29 @@ def write_status(**values):
     data.update(values)
     data["updated_at"] = int(time.time())
     common.write_json(STATUS_PATH, data, mode=0o600)
+
+
+def heal_stale_status():
+    """Сбросить статус, оставшийся после убитого воркера/обрыва питания."""
+    status = read_status()
+    if status.get("state") not in ACTIVE_STATES:
+        return status
+    try:
+        age = time.time() - os.path.getmtime(LOCK_PATH)
+    except OSError:
+        age = None
+    # Пока lock свежий, воркер может быть жив (install.sh до 600 с).
+    if age is not None and age <= 900:
+        return status
+    try:
+        os.remove(LOCK_PATH)
+    except OSError:
+        pass
+    write_status(state="error",
+                 message="Прерванное обновление — зависший статус сброшен",
+                 error="", rolled_back=False, installed=current_version(),
+                 finished_at=int(time.time()))
+    return read_status()
 
 
 def tail_file(path, limit=6000):
@@ -396,6 +460,7 @@ def auto_update_tick():
     """Один шаг автообновления: только более новая стабильная версия."""
     if not auto_update_enabled():
         return {"ok": True, "skipped": "disabled"}
+    heal_stale_status()
     if read_status().get("state") in ACTIVE_STATES:
         return {"ok": True, "skipped": "busy"}
     cache = check(False)
@@ -520,6 +585,9 @@ def make_backup(from_version):
     copy_path("/opt/etc/lighttpd/myweb.conf", os.path.join(backup, "myweb.conf"))
     copy_path("/data/mypult/voice_daemon.py", os.path.join(backup, "voice_daemon.py"))
     copy_path("/data/mypult/state_daemon.py", os.path.join(backup, "state_daemon.py"))
+    for name in ("alarmd.py", "clockanimd.py", "termd.py", "musicd.py", "discovery.py"):
+        copy_path("/data/mypult/" + name, os.path.join(backup, name))
+    copy_path("/data/mypult/bin/yt-dlp", os.path.join(backup, "yt-dlp"))
     copy_path("/data/mypult/uninstall.sh", os.path.join(backup, "uninstall.sh"))
     copy_path("/etc/init.d/S99mypult", os.path.join(backup, "S99mypult-etc"))
     copy_path("/opt/etc/init.d/S99mypult", os.path.join(backup, "S99mypult-opt"))
@@ -536,6 +604,12 @@ def restore_backup(backup):
     for name, destination in (
         ("voice_daemon.py", "/data/mypult/voice_daemon.py"),
         ("state_daemon.py", "/data/mypult/state_daemon.py"),
+        ("alarmd.py", "/data/mypult/alarmd.py"),
+        ("clockanimd.py", "/data/mypult/clockanimd.py"),
+        ("termd.py", "/data/mypult/termd.py"),
+        ("musicd.py", "/data/mypult/musicd.py"),
+        ("discovery.py", "/data/mypult/discovery.py"),
+        ("yt-dlp", "/data/mypult/bin/yt-dlp"),
         ("uninstall.sh", "/data/mypult/uninstall.sh"),
         ("S99mypult-etc", "/etc/init.d/S99mypult"),
         ("S99mypult-opt", "/opt/etc/init.d/S99mypult"),
@@ -823,6 +897,7 @@ def main():
         return worker_rollback(sys.argv[2])
 
     data = common.params()
+    heal_stale_status()
     if data.get("channel") is not None:
         try:
             set_channel(str(data.get("channel")))

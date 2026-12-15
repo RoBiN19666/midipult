@@ -77,6 +77,10 @@ def start():
         rotate_log()
         log_file = open(LOG, "ab")
         try:
+            os.chmod(LOG, 0o600)
+        except OSError:
+            pass
+        try:
             proc = subprocess.Popen(
                 [PY, DAEMON],
                 stdout=log_file, stderr=subprocess.STDOUT,

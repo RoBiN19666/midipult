@@ -44,14 +44,19 @@ def main():
     if method not in ("GET", "POST"):
         emit(405, b'{"ok":false,"error":"method"}')
         return
-    if method == "POST" and not common.same_origin_ok():
-        emit(403, b'{"ok":false,"error":"cross-origin"}')
-        return
 
     query = urllib.parse.parse_qs(os.environ.get("QUERY_STRING") or "",
                                   keep_blank_values=True)
     path = (query.get("path") or [""])[-1].strip()
-    if not path.startswith("/api/") or ".." in path or "\x00" in path:
+    # GET в Luna тоже не должен быть доступен с чужой страницы: неизвестно,
+    # все ли её /api/*-маршруты read-only. Запрос без path — просто ошибка
+    # валидации, его можно не проверять на Origin.
+    if (method == "POST" or path) and not common.same_origin_ok():
+        emit(403, b'{"ok":false,"error":"cross-origin"}')
+        return
+    decoded = urllib.parse.unquote(path)
+    if (not path.startswith("/api/") or ".." in decoded or "\\" in decoded
+            or "\x00" in decoded):
         emit(400, b'{"ok":false,"error":"bad path"}')
         return
 

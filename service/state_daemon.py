@@ -77,8 +77,12 @@ def cookie_ok(headers):
         return False
     for part in (headers.get("Cookie") or "").split(";"):
         name, _, value = part.strip().partition("=")
-        if name == "mypult_token" and hmac.compare_digest(value.strip(), token):
-            return True
+        if name == "mypult_token":
+            try:
+                if hmac.compare_digest(value.strip(), token):
+                    return True
+            except TypeError:
+                return False
     return False
 
 
@@ -86,6 +90,8 @@ def same_origin_ok(headers):
     """POST на /ring и /clock не должен приходить с чужого сайта."""
     origin = (headers.get("Origin") or headers.get("Referer") or "").strip()
     if origin:
+        if origin.lower() == "null":
+            return headers.get("X-Requested-With") == "MidiPult"
         try:
             parsed = urllib.parse.urlsplit(origin)
         except ValueError:
@@ -320,7 +326,10 @@ def network_watch_loop():
                               flush=True)
                         vpn_restore_pending = False
                     else:
-                        vpn_restore_pending = False
+                        vpn_retry_at = now + 120
+                        print(time.strftime("%H:%M:%S"),
+                              "netwatch: VPN не поднялся, повторю позже",
+                              flush=True)
                 except Exception as exc:  # noqa: BLE001
                     vpn_retry_at = now + 120
                     print(time.strftime("%H:%M:%S"),

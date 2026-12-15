@@ -4,14 +4,27 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Compile Python
+        run: python -m compileall -q cgi-bin service deploy index.py
+      - name: Shell syntax
+        run: |
+          for f in init.d/S99mypult deploy/install.sh deploy/preflight.sh \
+                   deploy/uninstall.sh deploy/autostart.sh; do
+            sh -n "$f"
+          done
       - name: Static checks (including secret guard)
         run: python tests/static_checks.py
       - name: Unit tests

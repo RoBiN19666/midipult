@@ -758,6 +758,12 @@ def save_profile(config, data):
                    "model": "", "base_url": "", "key": ""}
         profiles.append(profile)
 
+    # Ключ привязан к паре provider+base_url. При смене адреса/провайдера
+    # старый сохранённый ключ нельзя молча отправлять на новый хост —
+    # его придётся ввести заново (или передать в этом же запросе).
+    old_endpoint = (str(profile.get("provider") or ""),
+                    str(profile.get("base_url") or ""))
+
     if name:
         profile["name"] = name
     if provider:
@@ -779,6 +785,10 @@ def save_profile(config, data):
     key = str(data.get("key") or "").strip()
     if key:
         profile["key"] = key
+    elif profile.get("key") and old_endpoint != (
+            str(profile.get("provider") or ""),
+            str(profile.get("base_url") or "")):
+        profile["key"] = ""
 
     config["profiles"] = profiles
     config["active"] = profile["id"]
@@ -889,6 +899,10 @@ def chat_history(chat_id=None):
 
 def main():
     data = common.params()
+    # name не входит в общий WRITE_KEYS (его использует чтение логов),
+    # поэтому создание/переименование профиля проверяем здесь.
+    if data.get("name") is not None:
+        common.require_post()
     if common.truthy(data.get("history")):
         chat_history(str(data.get("chat") or "").strip() or None)
         return

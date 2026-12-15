@@ -2,6 +2,79 @@
   var homeRingDots = [];
   var homeRingAngle = 0;
 
+  // 3D-станция (WebGL/GLTF и 2D-заглушка) рисует только когда реально видна:
+  // активна вкладка «Главная», страница не в фоне, canvas в пределах экрана.
+  // Раньше проверялся только document.hidden, и на других вкладках rAF
+  // продолжал крутиться вхолостую. При возврате на главную рендер будят
+  // showTab, visibilitychange и IntersectionObserver.
+  var stationRender = {
+    draw: null, stage: null, frameId: 0, bound: false,
+    observer: null, onScreen: true
+  };
+
+  function stationStageVisible() {
+    if (State.tab !== 'home' || document.hidden) return false;
+    if (!stationRender.onScreen) return false;
+    var stage = stationRender.stage || document.getElementById('stationStage');
+    if (!stage) return false;
+    if (stage.getClientRects && stage.getClientRects().length === 0) return false;
+    var rect = stage.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function stationFrame(now) {
+    stationRender.frameId = 0;
+    var draw = stationRender.draw;
+    if (!draw || !stationStageVisible()) return;
+    try {
+      draw(now);
+    } catch (err) {
+      // Ошибка рендера не должна ронять панель и крутить rAF вечно.
+      console.warn('Station render failed', err);
+      stationRender.draw = null;
+      stationShowFallback();
+      return;
+    }
+    if (stationRender.draw === draw) stationWake();
+  }
+
+  function stationWake() {
+    if (!stationRender.draw || stationRender.frameId) return;
+    if (!stationStageVisible()) return;
+    stationRender.frameId = requestAnimationFrame(stationFrame);
+  }
+
+  function stationBindRender(draw, stage) {
+    stationRender.draw = draw;
+    stationRender.stage = stage;
+    if (!stationRender.bound) {
+      stationRender.bound = true;
+      document.addEventListener('visibilitychange', function () {
+        // После возврата из фона IntersectionObserver пришлёт актуальное
+        // состояние сам; до этого считаем сцену видимой.
+        stationRender.onScreen = true;
+        stationWake();
+      });
+      window.addEventListener('resize', stationWake);
+      if (window.IntersectionObserver) {
+        stationRender.observer = new IntersectionObserver(function (entries) {
+          var entry = entries && entries[entries.length - 1];
+          stationRender.onScreen = !entry || !!entry.isIntersecting;
+          stationWake();
+        }, { threshold: 0.01 });
+        stationRender.observer.observe(stage);
+      }
+    }
+    stationWake();
+  }
+
+  function stationShowFallback() {
+    var stage = document.getElementById('stationStage');
+    if (stage) stage.classList.remove('gl-on');
+    var fallback = document.getElementById('stationFallback');
+    if (fallback) fallback.hidden = false;
+  }
+
   function drawHomeScreen() {
     var canvas = document.getElementById('homeScreen');
     if (!canvas) return;
@@ -70,7 +143,14 @@
     var canvas = document.getElementById('stationGL');
     var stage = document.getElementById('stationStage');
     if (!canvas || !stage) return false;
-    var renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    var renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+    } catch (err) {
+      // WebGL недоступен/заблокирован: caller попробует 2D-заглушку.
+      console.warn('WebGLRenderer не создан', err);
+      return false;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setSize(stage.clientWidth || 600, stage.clientHeight || 500, false);
     if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
@@ -404,8 +484,7 @@
       stage.classList.add('gl-on');
       var last = 0;
       function frame(now) {
-        requestAnimationFrame(frame);
-        if (document.hidden || now - last < 33) return;
+        if (now - last < 33) return;
         last = now;
         camera.position.set(
           Math.sin(state.yaw) * state.distance,
@@ -415,14 +494,20 @@
         camera.lookAt(0, 0, 0);
         renderer.render(scene, camera);
       }
-      requestAnimationFrame(frame);
+      stationBindRender(frame, stage);
       drawHomeScreen();
       syncHomeRing();
       everyHome(1000, drawHomeScreen);
       everyHome(130, syncHomeRing);
     }, undefined, function (error) {
       console.warn('GLTF load failed', error);
-      stage.classList.remove('gl-on');
+      // Модель не загрузилась — пробуем 2D-заглушку, иначе показываем
+      // сообщение. Рендерер освобождаем, чтобы не держать контекст.
+      try { renderer.dispose(); } catch (e) {}
+      if (window.__stationGLTF && window.__stationGLTF.renderer === renderer) {
+        window.__stationGLTF = null;
+      }
+      startStation2D();
     });
     return true;
   }
@@ -611,8 +696,7 @@
     else window.addEventListener('resize', resize);
     var last = 0;
     function frame(now) {
-      requestAnimationFrame(frame);
-      if (document.hidden || now - last < 33) return;
+      if (now - last < 33) return;
       last = now;
       if (canvas.width !== Math.round(stage.getBoundingClientRect().width * Math.min(window.devicePixelRatio || 1, 1.75))) {
         resize();
@@ -629,7 +713,7 @@
       gl.uniform3f(state.uRing, state.ring[0], state.ring[1], state.ring[2]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    requestAnimationFrame(frame);
+    stationBindRender(frame, stage);
     return true;
   }
 
@@ -750,19 +834,50 @@
     }
   }
 
+  function startStation2D() {
+    if (window.__stationGL) return true;
+    var started = false;
+    try {
+      started = initStationGL();
+    } catch (err) {
+      console.warn('2D station init failed', err);
+      started = false;
+    }
+    if (!started) {
+      // Частично созданное состояние не должно мешать повторной попытке.
+      window.__stationGL = null;
+      stationShowFallback();
+      return false;
+    }
+    drawHomeScreen();
+    syncHomeRing();
+    everyHome(1000, drawHomeScreen);
+    everyHome(130, syncHomeRing);
+    return true;
+  }
+
   function initStation3D() {
     var stage = document.getElementById('stationStage');
     if (!stage) return;
-    if (initStationGLTF()) return;
-    if (initStationGL()) {
-      drawHomeScreen();
-      syncHomeRing();
-      everyHome(1000, drawHomeScreen);
-      everyHome(130, syncHomeRing);
-      return;
+    var started = false;
+    try {
+      started = initStationGLTF();
+    } catch (err) {
+      // Инициализация WebGL/GLTF не должна прерывать остальную панель.
+      console.warn('3D station init failed', err);
+      started = false;
     }
-    var fallback = document.getElementById('stationFallback');
-    if (fallback) fallback.hidden = false;
+    if (started) return;
+    // Неудачная попытка могла успеть создать рендерер — освобождаем его,
+    // прежде чем пробовать 2D-заглушку.
+    var state = window.__stationGLTF;
+    if (state) {
+      if (state.renderer && state.renderer.dispose) {
+        try { state.renderer.dispose(); } catch (e) {}
+      }
+      window.__stationGLTF = null;
+    }
+    startStation2D();
   }
 
   function syncHomePlayer() {
@@ -918,6 +1033,13 @@
         State.homeLlm = data || {};
         if (State.homeExtra === 'ai') renderHomeExtra();
       }).catch(function () {});
+    }
+    if (kind === 'alarm') {
+      // На главной будильник опрашивается только пока его данные видны
+      // (быстрая карточка или закреплённая карточка будильников), поэтому
+      // при переключении на него обновляем список сразу.
+      if (typeof loadAlarms === 'function') loadAlarms(true);
+      return Promise.resolve();
     }
     return Promise.resolve();
   }
@@ -1257,6 +1379,14 @@
     saveBtn.addEventListener('click', function () {
       var name = (nameInput.value || '').trim();
       if (!name) {
+        // Пустое имя — обновляем выбранный пресет, а не заставляем вводить
+        // название заново. Если пресетов для этого режима ещё нет —
+        // по-прежнему просим название нового.
+        var selected = current();
+        if (selected) {
+          savePreset(selected.name, selected.id, true);
+          return;
+        }
         status.textContent = 'Введите название пресета';
         nameInput.focus();
         return;
@@ -1418,6 +1548,7 @@
       'displayAuto', 'displayAutoStatus', 'btnDisplayCurve', 'curveDlg', 'curveCanvas', 'curveRows',
       'btnCurveClose', 'btnCurveAdd', 'btnCurveReset', 'btnCurveSave',
       'btnSpeed', 'btnBackup', 'backupFile',
+      'pkgSearch', 'btnPkgRefresh', 'btnPkgUpdate', 'pkgStatus', 'pkgList', 'pkgLog',
       'rebootDlg', 'btnCloseReboot', 'rebootStatus', 'rebootBar', 'rebootTime',
       'confirmDlg', 'confirmText', 'btnConfirmNo', 'btnConfirmYes',
       'updCurrent', 'updChecked', 'updNew', 'updNewTitle', 'updNotes', 'updHint',
@@ -1464,8 +1595,15 @@
     loadAlarms(true);
     clockAnimBind();
     renderClockAnimList();
+    function alarmPollNeeded() {
+      if (document.hidden) return false;
+      if (State.tab === 'sound') return true;
+      if (State.tab !== 'home') return false;
+      if (State.homeExtra === 'alarm') return true;
+      return typeof homeCardVisible === 'function' && homeCardVisible('h-alarm');
+    }
     setInterval(function () {
-      if ((State.tab === 'sound' || State.tab === 'home') && !document.hidden) loadAlarms(true);
+      if (alarmPollNeeded()) loadAlarms(true);
     }, 5000);
     tickClock();
     setInterval(tickClock, 1000);
@@ -1513,6 +1651,7 @@
     enhanceSelects();
     loadAuth();
     initCardDrag();
+    initPackages();
     if (typeof initHomePins === 'function') initHomePins();
     initLayoutPresets();
     schedulePack();
@@ -1539,9 +1678,21 @@
     log('app', 'Пульт запущен', navigator.userAgent);
   }
 
+  // body.booting снимается в любом случае: даже если инициализация упала
+  // (например, WebGL недоступен), панель не должна остаться невидимой.
+  function startPanel() {
+    try {
+      init();
+    } catch (err) {
+      console.error('Ошибка инициализации панели', err);
+    } finally {
+      document.body.classList.remove('booting');
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+    document.addEventListener('DOMContentLoaded', startPanel);
   } else {
-    init();
+    startPanel();
   }
 })();

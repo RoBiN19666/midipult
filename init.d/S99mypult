@@ -36,6 +36,11 @@ IPC_SOCK=""
 RUNDIR="/tmp/mypult"
 LOG="/tmp/mypult.log"
 LIGHTTPD_PIDFILE="/tmp/mypult-lighttpd.pid"
+WATCHDOG_OFF="$RUNDIR/watchdog.off"
+WATCHDOG_BEAT="$RUNDIR/watchdog.beat"
+# watchdog спит 60 с и ещё выполняет ensure; дольше этого без отметки —
+# считаем, что он завис, и перезапускаем.
+WATCHDOG_STALE=300
 
 log() {
     # В режиме ensure (раз в минуту) не засоряем лог сообщениями «уже работает».
@@ -70,8 +75,16 @@ find_pids() {
     for _cmdline in /proc/[0-9]*/cmdline; do
         _pid=${_cmdline#/proc/}
         _pid=${_pid%/cmdline}
+        [ "$_pid" = "$$" ] && continue
         [ -r "$_cmdline" ] || continue
-        tr '\000' ' ' <"$_cmdline" 2>/dev/null | grep -q "$_pattern" && echo "$_pid"
+        # Сравниваем в самом shell: отдельный grep со строкой шаблона в
+        # cmdline сам попадал бы в результаты поиска.
+        # Сначала перенаправляем stderr, потом открываем cmdline: процесс
+        # может исчезнуть между проверкой -r и открытием файла.
+        _cmd=$(tr '\000' ' ' 2>/dev/null <"$_cmdline")
+        case "$_cmd" in
+            *"$_pattern"*) echo "$_pid" ;;
+        esac
     done
 }
 
@@ -80,6 +93,35 @@ is_listening() {
     _hex=$(printf '%04X' "$1")
     awk -v p=":$_hex" '$4 == "0A" && index($2, p) > 0 { found = 1 } END { exit !found }' \
         /proc/net/tcp 2>/dev/null
+}
+
+# HTTP-проверка «процесс не просто жив, а отвечает». Любой HTTP-ответ
+# (401/404 у state/termd — норма) означает, что сервер жив; curl без -f
+# возвращает 0. Код 2 — curl на станции нет, тогда остаётся проверка порта.
+http_alive() {
+    [ -x /opt/bin/curl ] || return 2
+    /opt/bin/curl -s -o /dev/null -m 5 "$1" >/dev/null 2>&1 && return 0
+    sleep 1
+    /opt/bin/curl -s -o /dev/null -m 5 "$1" >/dev/null 2>&1 && return 0
+    return 1
+}
+
+service_alive() {
+    http_alive "$1"
+    _rc=$?
+    [ "$_rc" = "0" ] && return 0
+    [ "$_rc" = "2" ] && { is_listening "$2"; return $?; }
+    return 1
+}
+
+state_healthy() {
+    # /state без query отвечает быстро (401 без PIN — тоже ответ).
+    service_alive "http://127.0.0.1:8057/state" 8057
+}
+
+termd_healthy() {
+    # Корень termd отдаёт 404 мгновенно и не требует PIN/сессии.
+    service_alive "http://127.0.0.1:8898/" 8898
 }
 
 # true, если порт 8099 слушает не loopback (0.0.0.0/::).
@@ -100,6 +142,16 @@ wait_root() {
         sleep 1
         i=$((i + 1))
     done
+    # Аварийное восстановление: установщик мог не успеть сделать второй mv
+    # из-за обрыва питания. Старый рут остался рядом как myweb.old.<pid>.
+    if [ ! -d "$WEBROOT" ]; then
+        _old=$(ls -1dt "$WEBROOT".old.* 2>/dev/null | head -n 1)
+        if [ -n "$_old" ] && [ -d "$_old" ]; then
+            if mv "$_old" "$WEBROOT" 2>/dev/null; then
+                log "webroot восстановлен из $_old"
+            fi
+        fi
+    fi
     if [ ! -d "$WEBROOT" ]; then
         log "НЕТ каталога $WEBROOT — пульт не запускаю"
         return 1
@@ -223,15 +275,33 @@ stop_voice() {
 start_state() {
     [ -f /data/mypult/state_daemon.py ] || return 0
     if pid_matches /tmp/mypult-state.pid "state_daemon.py"; then
-        log "state: уже работает (pid $(cat /tmp/mypult-state.pid 2>/dev/null))"
-        return 0
+        if state_healthy; then
+            log "state: уже работает (pid $(cat /tmp/mypult-state.pid 2>/dev/null))"
+            return 0
+        fi
+        _pid=$(cat /tmp/mypult-state.pid 2>/dev/null)
+        log "state: не отвечает на 8057 (pid $_pid) — перезапускаю"
+        kill -9 "$_pid" 2>/dev/null
+        # Добиваем и потерянные копии, иначе порт останется занят.
+        for _pid in $(find_pids "state_daemon.py"); do
+            [ "$_pid" = "$$" ] && continue
+            kill -9 "$_pid" 2>/dev/null
+        done
+        rm -f /tmp/mypult-state.pid
+        sleep 1
     fi
     if is_listening 8057; then
         _state_pid=$(find_pids "state_daemon.py" | head -1)
         if [ -n "$_state_pid" ]; then
             echo "$_state_pid" > /tmp/mypult-state.pid
-            log "state: уже слушает 8057 (pid $_state_pid)"
-            return 0
+            if state_healthy; then
+                log "state: уже слушает 8057 (pid $_state_pid)"
+                return 0
+            fi
+            log "state: pid $_state_pid не отвечает — перезапускаю"
+            kill -9 "$_state_pid" 2>/dev/null
+            rm -f /tmp/mypult-state.pid
+            sleep 1
         fi
     fi
     nohup /opt/bin/python3 /data/mypult/state_daemon.py >>/tmp/mypult.log 2>&1 &
@@ -260,19 +330,86 @@ stop_state() {
 # Раз в минуту проверяем только критичные процессы и поднимаем то, что упало.
 # Без этого voice_daemon (вместе с будильниками) и state_daemon жили до
 # перезагрузки, даже если умирали от OOM или исключения.
-start_watchdog() {
-    if pid_matches "$RUNDIR/watchdog.pid" "S99mypult"; then
-        log "watchdog: уже работает"
+#
+# Watchdog тоже может зависнуть или умереть. Пока он жив, ensure раз в минуту
+# сам вызывает start_watchdog (pid_matches не даст дублю); если watchdog
+# умер окончательно, без внешнего таймера его поднимет только следующий
+# `start`/`watch`/`ensure` (например, из обновления или rc.unslung).
+watchdog_init_path() {
+    # Вместо жёсткого /opt/etc/init.d берём тот init, который нас запустил:
+    # на части сборок он лежит в /etc/init.d или рядом с веб-рутом.
+    _self="$0"
+    case "$_self" in
+        /*) : ;;
+        *)
+            _dir=$(cd "$(dirname "$_self")" 2>/dev/null && pwd)
+            [ -n "$_dir" ] && _self="$_dir/$(basename "$_self")"
+            ;;
+    esac
+    if [ -x "$_self" ]; then
+        printf '%s\n' "$_self"
         return 0
     fi
-    nohup sh -c 'while :; do sleep 60; /opt/etc/init.d/S99mypult ensure >>/tmp/mypult.log 2>&1; done' \
-        >/dev/null 2>&1 &
+    for _cand in /opt/etc/init.d/S99mypult /etc/init.d/S99mypult \
+                 /data/myweb/init.d/S99mypult; do
+        if [ -x "$_cand" ]; then
+            printf '%s\n' "$_cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+watchdog_alive() {
+    pid_matches "$RUNDIR/watchdog.pid" "S99mypult" || return 1
+    [ -f "$WATCHDOG_BEAT" ] || return 1
+    _beat=$(cat "$WATCHDOG_BEAT" 2>/dev/null)
+    case "$_beat" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    _now=$(date +%s)
+    [ $((_now - _beat)) -le "$WATCHDOG_STALE" ] || return 1
+    return 0
+}
+
+start_watchdog() {
+    # После явного stop не воскрешаем watchdog из забега ensure-потомка.
+    [ -f "$WATCHDOG_OFF" ] && return 0
+    if pid_matches "$RUNDIR/watchdog.pid" "S99mypult"; then
+        if watchdog_alive; then
+            log "watchdog: уже работает"
+            return 0
+        fi
+        _pid=$(cat "$RUNDIR/watchdog.pid" 2>/dev/null)
+        log "watchdog: завис (pid $_pid) — перезапускаю"
+        kill -9 "$_pid" 2>/dev/null
+        rm -f "$RUNDIR/watchdog.pid" "$WATCHDOG_BEAT"
+    fi
+    mkdir -p "$RUNDIR" 2>/dev/null
+    _init=$(watchdog_init_path 2>/dev/null)
+    [ -n "$_init" ] || _init="/opt/etc/init.d/S99mypult"
+    date +%s >"$WATCHDOG_BEAT" 2>/dev/null
+    nohup sh -c 'while :; do date +%s > "$2"; sleep 60; "$1" ensure >>/tmp/mypult.log 2>&1; done' \
+        sh "$_init" "$WATCHDOG_BEAT" >/dev/null 2>&1 &
     echo $! >"$RUNDIR/watchdog.pid"
     log "watchdog: запущен (pid $!)"
 }
 
 stop_watchdog() {
-    stop_pidfile "$RUNDIR/watchdog.pid" "watchdog"
+    if pid_matches "$RUNDIR/watchdog.pid" "S99mypult"; then
+        _pid=$(cat "$RUNDIR/watchdog.pid" 2>/dev/null)
+        kill "$_pid" 2>/dev/null
+        _i=0
+        while kill -0 "$_pid" 2>/dev/null && [ "$_i" -lt 3 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        kill -9 "$_pid" 2>/dev/null
+        log "watchdog: остановлен (pid $_pid)"
+    fi
+    rm -f "$RUNDIR/watchdog.pid" "$WATCHDOG_BEAT"
+    # Маркер не даёт уже запущенному ensure-потомку поднять watchdog обратно.
+    : >"$WATCHDOG_OFF"
 }
 
 # ------------------------------------------------ IPC-мост на 9875 (опция) --
@@ -362,6 +499,7 @@ stop_all() {
     stop_watchdog
     stop_voice
     stop_state
+    stop_termd
     stop_web
     stop_pidfile "$RUNDIR/socat.pid" "socat"
     stop_pidfile "$RUNDIR/luna.pid" "luna"
@@ -501,15 +639,74 @@ mkdir -p "$RUNDIR" 2>/dev/null
 start_termd() {
     [ -f /data/mypult/termd.py ] || return 0
     if pid_matches /tmp/mypult-termd.pid "termd.py"; then
-        return 0
+        if termd_healthy; then
+            return 0
+        fi
+        _pid=$(cat /tmp/mypult-termd.pid 2>/dev/null)
+        log "termd: не отвечает на 8898 (pid $_pid) — перезапускаю"
+        kill -9 "$_pid" 2>/dev/null
+        rm -f /tmp/mypult-termd.pid
+        sleep 1
     fi
     if is_listening 8898; then
-        return 0
+        _termd_pid=$(find_pids "termd.py" | head -1)
+        if [ -n "$_termd_pid" ]; then
+            echo "$_termd_pid" > /tmp/mypult-termd.pid
+            if termd_healthy; then
+                return 0
+            fi
+            log "termd: pid $_termd_pid не отвечает — перезапускаю"
+            kill -9 "$_termd_pid" 2>/dev/null
+            rm -f /tmp/mypult-termd.pid
+            sleep 1
+        else
+            # 8898 занят не нашим termd — не трогаем чужой процесс.
+            return 0
+        fi
     fi
     nohup /opt/bin/python3 /data/mypult/termd.py >>/tmp/mypult.log 2>&1 &
     echo $! > /tmp/mypult-termd.pid
     sleep 1
-    log "termd: запущен на 8898"
+    if pid_matches /tmp/mypult-termd.pid "termd.py"; then
+        log "termd: запущен на 8898"
+    else
+        log "termd: НЕ стартовал"
+    fi
+}
+
+stop_termd() {
+    # Останавливаем только наш termd: pid-файл + процессы termd.py.
+    _had=0
+    if pid_matches /tmp/mypult-termd.pid "termd.py"; then
+        _pid=$(cat /tmp/mypult-termd.pid 2>/dev/null)
+        kill "$_pid" 2>/dev/null
+        _had=1
+        _i=0
+        while kill -0 "$_pid" 2>/dev/null && [ "$_i" -lt 5 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        kill -9 "$_pid" 2>/dev/null
+        log "termd: остановлен (pid $_pid)"
+    fi
+    for _pid in $(find_pids "termd.py"); do
+        [ "$_pid" = "$$" ] && continue
+        kill "$_pid" 2>/dev/null
+        _had=1
+    done
+    if [ "$_had" = "1" ]; then
+        _i=0
+        while [ "$_i" -lt 5 ]; do
+            [ -z "$(find_pids "termd.py" | head -1)" ] && break
+            sleep 1
+            _i=$((_i + 1))
+        done
+        for _pid in $(find_pids "termd.py"); do
+            [ "$_pid" = "$$" ] && continue
+            kill -9 "$_pid" 2>/dev/null
+        done
+    fi
+    rm -f /tmp/mypult-termd.pid
 }
 
 case "$1" in
@@ -527,6 +724,7 @@ case "$1" in
         start_ring_backlight
         start_dns_auto
         start_vpn_auto
+        rm -f "$WATCHDOG_OFF"
         start_watchdog
         ;;
     ensure)
@@ -539,8 +737,10 @@ case "$1" in
         start_voice
         start_state
         start_termd
+        start_watchdog
         ;;
     watch)
+        rm -f "$WATCHDOG_OFF"
         start_watchdog
         ;;
     stop)
@@ -561,6 +761,7 @@ case "$1" in
         start_ring_backlight
         start_dns_auto
         start_vpn_auto
+        rm -f "$WATCHDOG_OFF"
         start_watchdog
         ;;
     reload)

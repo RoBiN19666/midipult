@@ -289,6 +289,7 @@ def snapshot():
 
 
 def main():
+    common.require_auth()
     common.respond(200, {"ok": True, **snapshot()})
 
 

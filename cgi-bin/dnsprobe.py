@@ -47,4 +47,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if os.environ.get("GATEWAY_INTERFACE") or os.environ.get("REQUEST_METHOD"):
+        import common
+        common.require_auth()
     sys.exit(main())

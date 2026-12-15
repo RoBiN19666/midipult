@@ -82,7 +82,7 @@ if [ -d "$WEB" ]; then
 fi
 
 say "копирую фронтенд и CGI"
-STAGE="${WEB}.new"
+STAGE="${WEB}.new.$$"
 OLD="${WEB}.old.$$"
 rm -rf "$STAGE" || die "не могу очистить $STAGE"
 mkdir -p "$STAGE/cgi-bin" || die "не могу создать $STAGE/cgi-bin"

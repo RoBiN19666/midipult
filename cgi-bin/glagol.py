@@ -608,4 +608,8 @@ def probe(argv=None):
 
 
 if __name__ == "__main__":
+    if os.environ.get("GATEWAY_INTERFACE") or os.environ.get("REQUEST_METHOD"):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import common
+        common.require_auth()
     probe(sys.argv[1:])

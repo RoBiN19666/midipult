@@ -150,6 +150,11 @@ def run_command(cmd, cwd, sid):
 
 def main():
     common.require_auth()
+    # Терминал — это root-shell. Как и интерактивный /term, он должен
+    # работать только при включённой PIN-защите, а не на открытой панели.
+    if not common.auth_config().get("enabled"):
+        common.fail(403, "Терминал доступен только при включённом PIN")
+        return
     data = common.params()
     sid = clean_sid(data.get("sid"))
     cmd = str(data.get("cmd") or "").strip()
