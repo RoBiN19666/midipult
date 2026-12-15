@@ -38,9 +38,13 @@ try:
 except Exception:  # noqa: BLE001
     websearch = None
 
+from status import read_version  # noqa: E402
+
 CONFIG_DIR = "/data/mypult"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "llm.json")
 CHATS_PATH = os.path.join(CONFIG_DIR, "chats.json")
+_PULT_VERSION, _ = read_version()
+USER_AGENT = "midipult/" + (_PULT_VERSION or "0.0.0")
 
 LOCATION_LIMIT = 100
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
@@ -326,15 +330,20 @@ def search_mode(provider, config):
     return None
 
 
-def _post_chat(base_url, payload, key, timeout=90):
+def _post_chat(base_url, payload, key, timeout=90, session=None):
     """Один POST в /chat/completions; HTTPError отдаётся вызывающему."""
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + key,
+        "User-Agent": USER_AGENT,
+    }
+    if session:
+        # OpenCode Go маршрутизирует запросы по стабильному id диалога.
+        headers["x-opencode-session"] = str(session)
     request = urllib.request.Request(
         base_url + "/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + key,
-        },
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -349,15 +358,19 @@ def _http_detail(exc, limit=600):
         return ""
 
 
-def _post_responses(base_url, payload, key, timeout=120):
+def _post_responses(base_url, payload, key, timeout=120, session=None):
     """POST в OpenAI Responses API (родной веб-поиск)."""
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + key,
+        "User-Agent": USER_AGENT,
+    }
+    if session:
+        headers["x-opencode-session"] = str(session)
     request = urllib.request.Request(
         base_url + "/responses",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + key,
-        },
+        headers=headers,
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -402,7 +415,7 @@ def dialog_messages(items, limit=10):
     return clean
 
 
-def _openai_web_answer(base_url, profile, messages, max_tokens, timeout=120):
+def _openai_web_answer(base_url, profile, messages, max_tokens, timeout=120, session=None):
     """Родной поиск OpenAI: Responses API + инструмент web_search."""
     payload = {
         "model": profile.get("model") or "gpt-4o-mini",
@@ -410,7 +423,7 @@ def _openai_web_answer(base_url, profile, messages, max_tokens, timeout=120):
         "tools": [{"type": "web_search"}],
         "max_output_tokens": int(max_tokens),
     }
-    body = _post_responses(base_url, payload, profile["key"], timeout)
+    body = _post_responses(base_url, payload, profile["key"], timeout, session=session)
     text, annotations = _responses_answer(body)
     if not text:
         raise RuntimeError("пустой ответ Responses API")
@@ -428,7 +441,7 @@ class ApiError(Exception):
 def post_json(url, payload, headers, timeout=90):
     request = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=dict({"Content-Type": "application/json"}, **headers), method="POST")
+        headers=dict({"Content-Type": "application/json", "User-Agent": USER_AGENT}, **headers), method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -637,7 +650,8 @@ def ask(prompt, system=None, search=None):
     if use_search and provider == "openai":
         try:
             answer, response_sources = _openai_web_answer(
-                base_url, profile, messages, payload["max_tokens"])
+                base_url, profile, messages, payload["max_tokens"],
+                session=chat.get("id"))
             sources = response_sources
             search_source = "openai"
         except Exception as exc:  # noqa: BLE001 - упадёт, ответим без поиска
@@ -665,7 +679,7 @@ def ask(prompt, system=None, search=None):
     temperature_dropped = False
     if answer is None:
         try:
-            body = _post_chat(base_url, payload, profile["key"])
+            body = _post_chat(base_url, payload, profile["key"], session=chat.get("id"))
         except urllib.error.HTTPError as exc:
             detail = _http_detail(exc)
             # Новые модели (Claude 5.x и подобные) отвечают 400 на temperature.
@@ -676,7 +690,7 @@ def ask(prompt, system=None, search=None):
                 payload.pop("temperature", None)
                 temperature_dropped = True
                 try:
-                    body = _post_chat(base_url, payload, profile["key"])
+                    body = _post_chat(base_url, payload, profile["key"], session=chat.get("id"))
                 except urllib.error.HTTPError as retry_exc:
                     common.fail(502, "API ответил HTTP %s" % retry_exc.code,
                                 detail=_http_detail(retry_exc)[:400])

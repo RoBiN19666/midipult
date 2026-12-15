@@ -567,7 +567,7 @@ def test_llm_temperature_retry():
         llm.CONFIG_PATH = cfg_path
         llm.CHATS_PATH = chat_path
 
-        def fake_post(base_url, payload, key, timeout=90):
+        def fake_post(base_url, payload, key, timeout=90, session=None):
             payloads.append(dict(payload))
             if len(payloads) == 1:
                 raise urllib.error.HTTPError(
@@ -714,11 +714,11 @@ def _llm_ask_with(config, prompt="вопрос", search=None, chat=None, respons
         llm.CONFIG_PATH = cfg_path
         llm.CHATS_PATH = chat_path
 
-        def fake_chat(base_url, payload, key, timeout=90):
+        def fake_chat(base_url, payload, key, timeout=90, session=None):
             payloads.append(dict(payload))
             return chat or {}
 
-        def fake_responses(base_url, payload, key, timeout=120):
+        def fake_responses(base_url, payload, key, timeout=120, session=None):
             payloads.append(dict(payload))
             if responses is None:
                 raise RuntimeError("нет Responses")
@@ -822,6 +822,53 @@ def test_llm_native_search():
           str(result.get("search_note")))
     check("llm: вызовов Responses у DeepSeek нет",
           all("input" not in item for item in payloads), str(payloads))
+
+
+def test_llm_opencode_headers():
+    """OpenCode Go требует собственный User-Agent и стабильный id сессии."""
+    from unittest import mock
+
+    sent = []
+
+    class FakeResponse:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self.body
+
+    def fake_urlopen(request, timeout=None):
+        sent.append(request)
+        if request.full_url.endswith("/responses"):
+            return FakeResponse(b'{"output": [], "usage": {}}')
+        return FakeResponse(b'{"choices": [{"message": {"content": "ok"}}]}')
+
+    with mock.patch.object(llm.urllib.request, "urlopen", fake_urlopen):
+        llm._post_chat("https://opencode.ai/zen/go/v1", {"messages": []}, "k",
+                       session="chat-7")
+        llm._post_responses("https://opencode.ai/zen/go/v1", {"input": "x"}, "k",
+                            session="chat-7")
+        llm._post_chat("https://opencode.ai/zen/go/v1", {"messages": []}, "k")
+
+    chat, responses, no_session = sent
+    check("llm: User-Agent начинается с midipult/",
+          str(chat.get_header("User-agent") or "").startswith("midipult/"),
+          str(chat.get_header("User-agent")))
+    check("llm: Chat получает session текущего диалога",
+          chat.get_header("X-opencode-session") == "chat-7",
+          str(chat.get_header("X-opencode-session")))
+    check("llm: Responses получает session текущего диалога",
+          responses.get_header("X-opencode-session") == "chat-7",
+          str(responses.get_header("X-opencode-session")))
+    check("llm: без session заголовок не отправляется",
+          no_session.get_header("X-opencode-session") is None,
+          str(no_session.get_header("X-opencode-session")))
 
 
 def test_alice_cli_commands():
@@ -2989,6 +3036,7 @@ def main():
         test_radio_custom_stations,
         test_websearch_parsing,
         test_llm_native_search,
+        test_llm_opencode_headers,
         test_alice_cli_commands,
         test_voice_follow_up_words,
         test_voice_speech_post,
