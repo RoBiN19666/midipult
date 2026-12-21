@@ -5,7 +5,8 @@
       var server = servers[i] || {};
       var result = results[i] || {};
       if (result.index !== server.index || result.name !== server.name ||
-          result.type !== server.type) {
+          result.type !== server.type ||
+          (server.key && result.key && result.key !== server.key)) {
         return false;
       }
     }
@@ -18,6 +19,83 @@
     if (item.transport && item.transport !== 'tcp') parts.push(item.transport);
     if (item.security && item.security !== 'none') parts.push(item.security);
     return parts.join(' · ');
+  }
+
+  function vpnFormatDate(ts) {
+    if (!ts) return '';
+    var date = new Date(Number(ts) * 1000);
+    if (isNaN(date.getTime())) return '';
+    function pad(value) { return value < 10 ? '0' + value : '' + value; }
+    return pad(date.getDate()) + '.' + pad(date.getMonth() + 1) + '.' +
+      date.getFullYear() + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  }
+
+  function vpnFormatBytes(value) {
+    var bytes = Number(value) || 0;
+    if (bytes <= 0) return '0 Б';
+    var units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+    var index = 0;
+    while (bytes >= 1024 && index < units.length - 1) {
+      bytes /= 1024;
+      index += 1;
+    }
+    return (index ? bytes.toFixed(1) : Math.round(bytes)) + ' ' + units[index];
+  }
+
+  function renderVpnSubs(items) {
+    var box = el.vpnSubs;
+    if (!box) return;
+    items = items || [];
+    box.innerHTML = '';
+    if (!items.length) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    items.forEach(function (sub) {
+      var row = document.createElement('div');
+      row.className = 'vpn-sub-item';
+      var main = document.createElement('div');
+      main.className = 'vpn-sub-main';
+      var name = document.createElement('b');
+      name.className = 'vpn-sub-name';
+      name.textContent = sub.name || 'Подписка';
+      if (sub.url_hint) name.title = sub.url_hint;
+      main.appendChild(name);
+      var meta = document.createElement('span');
+      meta.className = 'vpn-sub-meta';
+      var parts = ['серверов: ' + (sub.servers || 0)];
+      if (sub.updated) parts.push('обновлено ' + vpnFormatDate(sub.updated));
+      if (sub.total) {
+        parts.push(vpnFormatBytes((sub.upload || 0) + (sub.download || 0)) +
+          ' / ' + vpnFormatBytes(sub.total));
+      }
+      if (sub.expire) parts.push('до ' + vpnFormatDate(sub.expire));
+      if (sub.truncated) parts.push('показаны первые ' + (sub.servers || 0));
+      meta.textContent = parts.join(' · ');
+      main.appendChild(meta);
+      row.appendChild(main);
+      var actions = document.createElement('div');
+      actions.className = 'vpn-sub-actions';
+      var refresh = document.createElement('button');
+      refresh.type = 'button';
+      refresh.className = 'btn sm ghost';
+      refresh.textContent = State.vpnSubBusy === sub.id ? 'Обновляю…' : 'Обновить';
+      refresh.title = 'Перекачать подписку и обновить список серверов';
+      refresh.setAttribute('data-vpn-sub-refresh', sub.id);
+      refresh.disabled = !!State.vpnSubBusy || !sub.url_hint;
+      actions.appendChild(refresh);
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn sm ghost icon-sm';
+      remove.textContent = '×';
+      remove.title = 'Удалить подписку и её серверы';
+      remove.setAttribute('data-vpn-sub-delete', sub.id);
+      remove.disabled = !!State.vpnSubBusy;
+      actions.appendChild(remove);
+      row.appendChild(actions);
+      box.appendChild(row);
+    });
   }
 
   function renderVpn(data) {
@@ -37,15 +115,19 @@
       el.vpnAutoNote.textContent = State.vpnAutoBusy ? 'переключаю…'
         : (data.auto ? 'включён' : 'выключен');
     }
+    renderVpnSubs(data.subscriptions || []);
 
     var servers = data.servers || [];
+    var manySubs = (data.subscriptions || []).length > 1;
     var previous = el.vpnServer.value;
     el.vpnServer.innerHTML = '';
     servers.forEach(function (server) {
       var option = document.createElement('option');
       option.value = String(server.index);
       var meta = vpnServerMeta(server);
-      option.textContent = (server.name || ('сервер ' + (server.index + 1))) +
+      var label = server.name || ('сервер ' + (server.index + 1));
+      if (manySubs && server.sub_name) label = server.sub_name + ' · ' + label;
+      option.textContent = label +
         (meta ? ' · ' + meta : '');
       el.vpnServer.appendChild(option);
     });
@@ -92,7 +174,10 @@
       var name = document.createElement('span');
       name.className = 'vpn-ping-name';
       var meta = vpnServerMeta(item);
-      name.textContent = (item.name || 'сервер') +
+      var manySubs = State.vpn && (State.vpn.subscriptions || []).length > 1;
+      var label = item.name || 'сервер';
+      if (manySubs && item.sub_name) label = item.sub_name + ' · ' + label;
+      name.textContent = label +
         (meta ? ' · ' + meta : '');
       var result = document.createElement('b');
       result.className = 'vpn-ping-result';
@@ -144,6 +229,48 @@
     });
   }
 
+  function refreshVpnSub(id) {
+    if (!id || State.vpnSubBusy) return;
+    State.vpnSubBusy = id;
+    if (State.vpn) renderVpnSubs(State.vpn.subscriptions || []);
+    return cgi('vpn.py', { refresh: id }, { timeout: 90000 }).then(function (data) {
+      State.vpnPing = null;
+      renderVpnPing([]);
+      renderVpn(data);
+      var count = data.count != null ? data.count : 0;
+      toast('Подписка обновлена: ' + count + ' серверов', 'ok');
+    }).catch(function (err) {
+      toast('VPN: ' + err.message, 'bad');
+    }).then(function () {
+      State.vpnSubBusy = null;
+      if (State.vpn) renderVpn(State.vpn);
+    });
+  }
+
+  function deleteVpnSub(id) {
+    if (!id || State.vpnSubBusy) return;
+    var subs = (State.vpn && State.vpn.subscriptions) || [];
+    var sub = subs.filter(function (item) { return item.id === id; })[0];
+    var name = sub ? (sub.name || 'подписка') : 'подписка';
+    return askConfirm('Удалить подписку «' + name + '» и её серверы?',
+      { yes: 'Удалить' }).then(function (ok) {
+      if (!ok) return;
+      State.vpnSubBusy = id;
+      if (State.vpn) renderVpnSubs(State.vpn.subscriptions || []);
+      return cgi('vpn.py', { delete_sub: id }, { timeout: 30000 }).then(function (data) {
+        State.vpnPing = null;
+        renderVpnPing([]);
+        renderVpn(data);
+        toast('Подписка удалена', 'ok');
+      }).catch(function (err) {
+        toast('VPN: ' + err.message, 'bad');
+      }).then(function () {
+        State.vpnSubBusy = null;
+        if (State.vpn) renderVpn(State.vpn);
+      });
+    });
+  }
+
   function toggleVpnAuto() {
     var box = el.vpnAuto;
     if (!box || State.vpnAutoBusy) return;
@@ -177,7 +304,9 @@
     return withBusy(el.btnVpnSave, function () {
       el.vpnStatus.textContent = 'скачиваю подписку…';
       return cgi('vpn.py', { url: url }, { timeout: 90000 }).then(function (data) {
-        toast('Подписка: ' + data.servers.length + ' серверов', 'ok');
+        var count = data.count != null ? data.count : (data.servers || []).length;
+        toast((data.updated ? 'Подписка обновлена: ' : 'Подписка добавлена: ') +
+          count + ' серверов', 'ok');
         el.vpnUrl.value = '';
         State.vpnPing = null;
         renderVpnPing([]);

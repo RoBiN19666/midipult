@@ -1513,7 +1513,7 @@
       'llmLocation', 'llmTimezone', 'llmTimezoneList', 'llmContextStatus', 'btnLlmContext',
       'llmAnswer', 'llmMeta',
       'vpnUrl', 'btnVpnSave', 'btnVpnToggle', 'vpnStatus', 'vpnServer', 'vpnLog', 'vpnAutostart',
-      'btnVpnPing', 'vpnPingStatus', 'vpnPingList',
+      'btnVpnPing', 'vpnPingStatus', 'vpnPingList', 'vpnSubs',
       'vpnAuto', 'vpnAutoNote',
       'btnHomePins', 'homePinsDlg', 'btnHomePinsClose', 'homePinsList',
       'btnVoiceDaemon', 'voiceDaemonStatus', 'voiceIdleMode', 'voiceIdleNote',

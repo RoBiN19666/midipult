@@ -301,6 +301,7 @@ WRITE_KEYS = frozenset({
     "update", "toggle", "dismiss", "snooze", "test", "timezone", "activate",
     "web_search", "search_url", "follow_up", "voice_enabled", "mic_mode",
     "idle", "music_voice", "music_seed", "music_default", "auto", "ping",
+    "refresh", "delete_sub",
     "kill", "ensure", "level", "index", "ring_anim_hide", "ring_anim_restore",
     "ring_anim_save", "ring_anim_delete", "ring_anim", "ring_anim_stop",
     "clock_anim_save", "clock_anim_delete", "clock_anim_play", "clock_anim_stop",

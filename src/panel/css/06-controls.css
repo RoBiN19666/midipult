@@ -33,6 +33,22 @@
 .vpn-ping-item.bad .vpn-ping-result{color:#ffb3c0}
 body.light .vpn-ping-list{background:rgba(76,62,48,.025)}
 body.light .vpn-ping-item{background:rgba(76,62,48,.04)}
+.vpn-subs{
+  margin-top:10px;display:grid;gap:6px;max-height:220px;overflow:auto;
+  border:1px solid var(--stroke);border-radius:12px;padding:8px;
+  background:rgba(255,255,255,.025);
+}
+.vpn-sub-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  font-size:12px;color:var(--muted);padding:6px 7px;border-radius:8px;
+  background:rgba(255,255,255,.03);
+}
+.vpn-sub-main{min-width:0;display:grid;gap:2px}
+.vpn-sub-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-size:13px}
+.vpn-sub-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vpn-sub-actions{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+body.light .vpn-subs{background:rgba(76,62,48,.025)}
+body.light .vpn-sub-item{background:rgba(76,62,48,.04)}
 .chat-bar{display:flex;align-items:center;gap:var(--gap-sm);min-width:0;margin-top:8px}
 .chat-nav{display:flex;align-items:center;gap:var(--gap-xs);min-width:0;flex:1 1 auto}
 .chat-nav .chat-name{min-width:0;max-width:min(46vw,220px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-13);font-weight:600;color:var(--text);padding:0 2px}

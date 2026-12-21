@@ -48,6 +48,8 @@ LOG = os.path.join(VPN_DIR, "sing-box.log")
 AUTOSTART = os.path.join(BASE, "vpn.autostart")
 VERSION = "1.10.7"
 TUN = "tun0"
+MAX_SUBSCRIPTIONS = 10
+MAX_SERVERS = 300
 TUNNEL_PROBES = (
     "https://www.gstatic.com/generate_204",
     "https://ya.ru/",
@@ -62,9 +64,9 @@ def load_settings():
     try:
         with open(SETTINGS, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        return data if isinstance(data, dict) else {}
+        return normalize_settings(data if isinstance(data, dict) else {})
     except (OSError, ValueError):
-        return {}
+        return normalize_settings({})
 
 
 def save_settings(data):
@@ -84,27 +86,368 @@ def mask_url(url):
     return "%s://%s/…" % (parsed.scheme or "https", host)
 
 
+def _clean_name(value, fallback):
+    text = str(value or "").strip()
+    return (text or fallback)[:120]
+
+
+def _default_subscription_name(url):
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except ValueError:
+        host = ""
+    return (host or "Подписка")[:120]
+
+
+def subscription_id(url):
+    """Стабильный id подписки по ссылке (сама ссылка наружу не отдаётся)."""
+    return hashlib.sha256(str(url).strip().encode("utf-8")).hexdigest()[:16]
+
+
+def server_key(sub_id, outbound):
+    """Ключ сервера для сохранения выбора после обновления подписки."""
+    payload = json.dumps(outbound or {}, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":"))
+    return hashlib.sha1(("%s|%s" % (sub_id, payload)).encode("utf-8")).hexdigest()[:16]
+
+
+def _clean_subscription(raw):
+    if not isinstance(raw, dict):
+        return None
+    url = str(raw.get("url") or "").strip()
+    if not url:
+        return None
+    sid = str(raw.get("id") or subscription_id(url)).strip() or subscription_id(url)
+    return {
+        "id": sid,
+        "name": _clean_name(raw.get("name"), _default_subscription_name(url)),
+        "url": url,
+        "updated": common.to_int(raw.get("updated"), default=0, lo=0),
+        "upload": common.to_int(raw.get("upload"), default=0, lo=0),
+        "download": common.to_int(raw.get("download"), default=0, lo=0),
+        "total": common.to_int(raw.get("total"), default=0, lo=0),
+        "expire": common.to_int(raw.get("expire"), default=0, lo=0),
+        "truncated": bool(raw.get("truncated")),
+    }
+
+
+def _legacy_subscription():
+    return {
+        "id": "legacy",
+        "name": "Сохранённые серверы",
+        "url": "",
+        "updated": 0,
+        "upload": 0,
+        "download": 0,
+        "total": 0,
+        "expire": 0,
+        "truncated": False,
+    }
+
+
+def normalize_settings(data):
+    """Привести настройки к формату нескольких подписок.
+
+    Старый vpn.json (url + servers + selected) мигрируется на лету: его
+    серверы становятся первой подпиской, а выбранный сервер сохраняется по
+    стабильному ключу, а не по индексу.
+    """
+    data = dict(data) if isinstance(data, dict) else {}
+    subs = []
+    raw_subs = data.get("subscriptions")
+    if isinstance(raw_subs, list):
+        for raw in raw_subs:
+            sub = _clean_subscription(raw)
+            if sub is None:
+                continue
+            if any(item.get("id") == sub["id"] or item.get("url") == sub["url"]
+                   for item in subs):
+                continue
+            subs.append(sub)
+    if not subs and data.get("url"):
+        sub = _clean_subscription({"url": data.get("url")})
+        if sub:
+            subs.append(sub)
+    raw_servers = data.get("servers")
+    if not isinstance(raw_servers, list):
+        raw_servers = []
+    if not subs and raw_servers:
+        subs.append(_legacy_subscription())
+    sub_ids = {item["id"] for item in subs}
+    servers = []
+    seen = set()
+    for raw in raw_servers:
+        if not isinstance(raw, dict):
+            continue
+        outbound = raw.get("outbound")
+        if not isinstance(outbound, dict):
+            continue
+        sid = str(raw.get("sub") or "").strip()
+        if sid not in sub_ids:
+            if len(subs) == 1:
+                sid = subs[0]["id"]
+            else:
+                if not any(item["id"] == "legacy" for item in subs):
+                    subs.append(_legacy_subscription())
+                    sub_ids.add("legacy")
+                sid = "legacy"
+        key = server_key(sid, outbound)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = str(raw.get("name") or outbound.get("server") or "сервер").strip()[:120]
+        servers.append({
+            "name": name or "сервер",
+            "outbound": outbound,
+            "sub": sid,
+            "key": key,
+        })
+    if len(subs) > MAX_SUBSCRIPTIONS:
+        keep = {item["id"] for item in subs[:MAX_SUBSCRIPTIONS]}
+        subs = subs[:MAX_SUBSCRIPTIONS]
+        servers = [item for item in servers if item["sub"] in keep]
+    selected_key = str(data.get("selected_key") or "")
+    if not any(item.get("key") == selected_key for item in servers):
+        if servers:
+            index = common.to_int(data.get("selected"), default=0,
+                                  lo=0, hi=len(servers) - 1)
+            selected_key = servers[index]["key"]
+        else:
+            selected_key = ""
+    selected = next((i for i, item in enumerate(servers)
+                     if item.get("key") == selected_key), 0)
+    result = dict(data)
+    result["subscriptions"] = subs
+    result["servers"] = servers
+    result["selected_key"] = selected_key
+    result["selected"] = selected
+    # Поле url оставляем ради совместимости со старыми версиями/бэкапами.
+    result["url"] = subs[0]["url"] if subs else ""
+    return result
+
+
+def find_subscription(settings, sub_id):
+    for item in settings.get("subscriptions") or []:
+        if item.get("id") == sub_id:
+            return item
+    return None
+
+
+def selected_index(settings):
+    servers = settings.get("servers") or []
+    if not servers:
+        return 0
+    key = str(settings.get("selected_key") or "")
+    if key:
+        for index, item in enumerate(servers):
+            if item.get("key") == key:
+                return index
+    return common.to_int(settings.get("selected"), default=0,
+                         lo=0, hi=len(servers) - 1)
+
+
+def auto_order(settings, servers=None):
+    """В urltest активный сервер должен идти первым.
+
+    До первых проверок sing-box выбирает первый outbound из urltest. Если
+    первым окажется мёртвый сервер подписки, стартовая проверка интернета
+    упадёт при живом выбранном сервере.
+    """
+    items = list(servers if servers is not None else (settings.get("servers") or []))
+    index = selected_index(settings)
+    if 0 < index < len(items):
+        return [items[index]] + items[:index] + items[index + 1:]
+    return items
+
+
+def servers_for_subscription(sub_id, parsed):
+    result = []
+    seen = set()
+    for item in parsed or []:
+        if not isinstance(item, dict):
+            continue
+        outbound = item.get("outbound")
+        if not isinstance(outbound, dict):
+            continue
+        key = server_key(sub_id, outbound)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = str(item.get("name") or outbound.get("server") or "сервер").strip()[:120]
+        result.append({
+            "name": name or "сервер",
+            "outbound": outbound,
+            "sub": sub_id,
+            "key": key,
+        })
+    return result
+
+
+def apply_subscription(settings, url, parsed, headers=None):
+    """Добавить новую подписку или обновить существующую.
+
+    Возвращает (настройки, серверов_из_подписки, было_обновление).
+    При обновлении выбранный сервер сохраняется по ключу, если он ещё есть.
+    """
+    settings = normalize_settings(settings)
+    url = str(url or "").strip()
+    if not url:
+        raise ValueError("Нужна https-ссылка на подписку")
+    old_subs = settings.get("subscriptions") or []
+    existing = find_subscription(settings, subscription_id(url))
+    if existing is None:
+        existing = next((item for item in old_subs if item.get("url") == url), None)
+    sid = existing["id"] if existing else subscription_id(url)
+    if existing is None and len(old_subs) >= MAX_SUBSCRIPTIONS:
+        raise ValueError("Слишком много подписок (максимум %d)" % MAX_SUBSCRIPTIONS)
+    new_servers = servers_for_subscription(sid, parsed)
+    if not new_servers:
+        raise ValueError("В подписке не найдено поддерживаемых серверов")
+    total_parsed = len(new_servers)
+    other_count = sum(1 for item in settings.get("servers") or []
+                      if item.get("sub") != sid)
+    room = max(0, MAX_SERVERS - other_count)
+    if len(new_servers) > room:
+        new_servers = new_servers[:room]
+    if not new_servers:
+        raise ValueError("Достигнут лимит серверов (%d); удалите другую подписку"
+                         % MAX_SERVERS)
+    truncated = total_parsed > len(new_servers)
+
+    merged = []
+    inserted = False
+    for item in settings.get("servers") or []:
+        if item.get("sub") == sid:
+            if not inserted:
+                merged.extend(new_servers)
+                inserted = True
+            continue
+        merged.append(item)
+    if not inserted:
+        merged.extend(new_servers)
+
+    selection = str(settings.get("selected_key") or "")
+    if selection not in {item["key"] for item in merged}:
+        selection = new_servers[0]["key"]
+
+    headers = {str(key).lower(): value for key, value in (headers or {}).items()}
+    traffic = decode_userinfo(headers.get("subscription-userinfo"))
+    title = decode_profile_title(headers.get("profile-title"))
+    old = existing or {}
+    sub = {
+        "id": sid,
+        "name": title or old.get("name") or _default_subscription_name(url),
+        "url": url,
+        "updated": int(time.time()),
+        "upload": traffic["upload"] if "subscription-userinfo" in headers
+                  else int(old.get("upload") or 0),
+        "download": traffic["download"] if "subscription-userinfo" in headers
+                    else int(old.get("download") or 0),
+        "total": traffic["total"] if "subscription-userinfo" in headers
+                 else int(old.get("total") or 0),
+        "expire": traffic["expire"] if "subscription-userinfo" in headers
+                  else int(old.get("expire") or 0),
+        "truncated": truncated,
+    }
+    if existing is not None:
+        subs = [sub if item.get("id") == sid else item for item in old_subs]
+    else:
+        subs = list(old_subs) + [sub]
+    result = normalize_settings({
+        **settings,
+        "servers": merged,
+        "subscriptions": subs,
+        "selected_key": selection,
+    })
+    return result, len(new_servers), existing is not None
+
+
+def delete_subscription(settings, sub_id):
+    settings = normalize_settings(settings)
+    subs = [item for item in settings.get("subscriptions") or []
+            if item.get("id") != sub_id]
+    servers = [item for item in settings.get("servers") or []
+               if item.get("sub") != sub_id]
+    selection = str(settings.get("selected_key") or "")
+    if selection not in {item["key"] for item in servers}:
+        selection = servers[0]["key"] if servers else ""
+    return normalize_settings({
+        **settings,
+        "subscriptions": subs,
+        "servers": servers,
+        "selected_key": selection,
+    })
+
+
 # --------------------------------------------------------------------------- #
 #  Подписка
 # --------------------------------------------------------------------------- #
 
-def fetch(url, timeout=20):
+def fetch_subscription(url, timeout=20):
+    """Скачать подписку и вернуть (текст, заголовки в нижнем регистре)."""
     url = common.url_guard(url, allow_http=False, allow_private=False, allow_loopback=False)
     request = urllib.request.Request(url, headers={"User-Agent": "mypult/1.0"})
     with common.open_checked(request, timeout=timeout, allow_http=False,
                              allow_private=False, allow_loopback=False) as response:
         raw = response.read(2_000_000)
-    return raw.decode("utf-8", "replace")
+        headers = {str(key).lower(): str(value)
+                   for key, value in response.headers.items()}
+    return raw.decode("utf-8", "replace"), headers
+
+
+def fetch(url, timeout=20):
+    return fetch_subscription(url, timeout)[0]
+
+
+def _b64decode_text(raw):
+    compact = re.sub(r"\s+", "", str(raw or ""))
+    if not compact:
+        return ""
+    padded = compact + "=" * (-len(compact) % 4)
+    decoders = (base64.b64decode, base64.urlsafe_b64decode)
+    if "-" in compact or "_" in compact:
+        decoders = (base64.urlsafe_b64decode, base64.b64decode)
+    for decoder in decoders:
+        try:
+            return decoder(padded).decode("utf-8")
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def decode_profile_title(raw):
+    """profile-title из заголовков подписки: обычный или base64:…"""
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    body = value[7:] if value.lower().startswith("base64:") else value
+    decoded = _b64decode_text(body).strip()
+    if decoded and all(ch.isalnum() or ch in " ._-—()" for ch in decoded):
+        return decoded[:120]
+    return value[:120]
+
+
+def decode_userinfo(raw):
+    """subscription-userinfo: upload/download/total/expire в байтах/секундах."""
+    result = {"upload": 0, "download": 0, "total": 0, "expire": 0}
+    for part in str(raw or "").split(";"):
+        key, sep, value = part.partition("=")
+        key = key.strip().lower()
+        if not sep or key not in result:
+            continue
+        try:
+            result[key] = max(0, int(value.strip()))
+        except ValueError:
+            pass
+    return result
 
 
 def decode_subscription(text):
     text = text.strip()
     if "://" in text:
         return text.splitlines()
-    compact = re.sub(r"\s+", "", text)
-    try:
-        decoded = base64.b64decode(compact + "=" * (-len(compact) % 4)).decode("utf-8", "replace")
-    except Exception:
+    decoded = _b64decode_text(text)
+    if not decoded:
         return []
     return decoded.splitlines()
 
@@ -126,7 +469,9 @@ def parse_link(line):
 
 
 def _query(parsed):
-    return {key: values[-1] for key, values in urllib.parse.parse_qs(parsed.query).items()}
+    # «+» в query здесь обычно часть base64/path, а не пробел.
+    query = parsed.query.replace("+", "%2B")
+    return {key: values[-1] for key, values in urllib.parse.parse_qs(query).items()}
 
 
 def _ws_transport(query, host):
@@ -135,6 +480,71 @@ def _ws_transport(query, host):
         "path": query.get("path") or "/",
         "headers": {"Host": query.get("host") or host},
     }
+
+
+def _alpn_list(value):
+    if isinstance(value, list):
+        parts = value
+    else:
+        parts = re.split(r"[,\s]+", str(value or ""))
+    return [str(part).strip() for part in parts if str(part).strip()]
+
+
+def _transport_kind(raw):
+    """Имена транспортов Xray → имена sing-box + нормализация псевдонимов."""
+    kind = str(raw or "tcp").strip().lower()
+    if kind in ("", "tcp", "raw", "none"):
+        return "tcp"
+    if kind == "websocket":
+        return "ws"
+    if kind == "gun":
+        return "grpc"
+    return kind
+
+
+def _query_transport(query, host):
+    """Вернуть (поддерживается, transport|None)."""
+    kind = _transport_kind(query.get("type"))
+    if kind == "tcp":
+        return True, None
+    if kind == "ws":
+        return True, _ws_transport(query, host)
+    if kind == "grpc":
+        return True, {"type": "grpc",
+                      "service_name": query.get("serviceName") or query.get("path") or ""}
+    if kind == "httpupgrade":
+        return True, {"type": "httpupgrade",
+                      "path": query.get("path") or "/",
+                      "host": query.get("host") or host}
+    if kind == "http":
+        return True, {"type": "http",
+                      "path": query.get("path") or "/",
+                      "host": [query.get("host") or host]}
+    return False, None
+
+
+def _vmess_transport(data, server):
+    kind = _transport_kind(data.get("net"))
+    if kind == "tcp":
+        return True, None
+    if kind == "ws":
+        return True, {
+            "type": "ws",
+            "path": data.get("path") or "/",
+            "headers": {"Host": data.get("host") or server},
+        }
+    if kind == "grpc":
+        return True, {"type": "grpc",
+                      "service_name": data.get("path") or data.get("serviceName") or ""}
+    if kind == "httpupgrade":
+        return True, {"type": "httpupgrade",
+                      "path": data.get("path") or "/",
+                      "host": data.get("host") or server}
+    if kind == "http":
+        return True, {"type": "http",
+                      "path": data.get("path") or "/",
+                      "host": [data.get("host") or server]}
+    return False, None
 
 
 def parse_vless(line):
@@ -147,8 +557,12 @@ def parse_vless(line):
     tls = {"enabled": security in ("tls", "reality", "xtls")}
     if tls["enabled"]:
         tls["server_name"] = query.get("sni") or query.get("host") or parsed.hostname
-        if query.get("fp"):
-            tls["utls"] = {"enabled": True, "fingerprint": query["fp"]}
+        alpn = _alpn_list(query.get("alpn"))
+        if alpn:
+            tls["alpn"] = alpn
+        fingerprint = query.get("fp") or ("chrome" if security == "reality" else "")
+        if fingerprint:
+            tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
         if security == "reality":
             tls["reality"] = {
                 "enabled": True,
@@ -167,18 +581,19 @@ def parse_vless(line):
         outbound["flow"] = query["flow"]
     if tls["enabled"]:
         outbound["tls"] = tls
-    kind = (query.get("type") or "tcp").lower()
-    if kind == "ws":
-        outbound["transport"] = _ws_transport(query, parsed.hostname)
-    elif kind == "grpc":
-        outbound["transport"] = {"type": "grpc", "service_name": query.get("serviceName", "")}
+    supported, transport = _query_transport(query, parsed.hostname)
+    if not supported:
+        return None
+    if transport:
+        outbound["transport"] = transport
     return {"name": name, "outbound": outbound}
 
 
 def parse_vmess(line):
     payload = line[8:]
     try:
-        data = json.loads(base64.b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-8"))
+        raw = _b64decode_text(payload)
+        data = json.loads(raw)
     except Exception:
         return None
     server = data.get("add")
@@ -195,16 +610,29 @@ def parse_vmess(line):
     }
     tls_on = str(data.get("tls") or "").lower() in ("tls", "reality", "true")
     if tls_on:
-        outbound["tls"] = {
+        tls = {
             "enabled": True,
             "server_name": data.get("sni") or data.get("host") or server,
         }
-    if (data.get("net") or "").lower() == "ws":
-        outbound["transport"] = {
-            "type": "ws",
-            "path": data.get("path") or "/",
-            "headers": {"Host": data.get("host") or server},
-        }
+        alpn = _alpn_list(data.get("alpn"))
+        if alpn:
+            tls["alpn"] = alpn
+        security = str(data.get("tls") or "").lower()
+        fingerprint = data.get("fp") or ("chrome" if security == "reality" else "")
+        if fingerprint:
+            tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
+        if security == "reality":
+            tls["reality"] = {
+                "enabled": True,
+                "public_key": data.get("pbk", ""),
+                "short_id": data.get("sid", ""),
+            }
+        outbound["tls"] = tls
+    supported, transport = _vmess_transport(data, server)
+    if not supported:
+        return None
+    if transport:
+        outbound["transport"] = transport
     return {"name": data.get("ps") or server, "outbound": outbound}
 
 
@@ -213,19 +641,36 @@ def parse_trojan(line):
     if not parsed.hostname or not parsed.username:
         return None
     query = _query(parsed)
+    security = (query.get("security") or "").lower()
+    tls = {
+        "enabled": True,
+        "server_name": query.get("sni") or query.get("host") or parsed.hostname,
+    }
+    alpn = _alpn_list(query.get("alpn"))
+    if alpn:
+        tls["alpn"] = alpn
+    fingerprint = query.get("fp") or ("chrome" if security == "reality" else "")
+    if fingerprint:
+        tls["utls"] = {"enabled": True, "fingerprint": fingerprint}
+    if security == "reality":
+        tls["reality"] = {
+            "enabled": True,
+            "public_key": query.get("pbk", ""),
+            "short_id": query.get("sid", ""),
+        }
     outbound = {
         "type": "trojan",
         "tag": "proxy",
         "server": parsed.hostname,
         "server_port": parsed.port or 443,
         "password": parsed.username,
-        "tls": {
-            "enabled": True,
-            "server_name": query.get("sni") or parsed.hostname,
-        },
+        "tls": tls,
     }
-    if (query.get("type") or "").lower() == "ws":
-        outbound["transport"] = _ws_transport(query, parsed.hostname)
+    supported, transport = _query_transport(query, parsed.hostname)
+    if not supported:
+        return None
+    if transport:
+        outbound["transport"] = transport
     return {"name": urllib.parse.unquote(parsed.fragment) or parsed.hostname, "outbound": outbound}
 
 
@@ -355,27 +800,35 @@ def build_config(outbound, auto_servers=None):
             "tag": "auto",
             "outbounds": tags,
             # sing-box сам тестирует серверы и переключается на лучший.
-            "url": "https://www.gstatic.com/generate_204",
+            # Адрес по IP: проверка не зависит от DNS, который сам идёт
+            # через этот же туннель.
+            "url": "https://1.1.1.1/cdn-cgi/trace",
             "interval": "3m",
             "tolerance": 50,
         })
         proxies.append({"type": "direct", "tag": "direct"})
+        proxies.append({"type": "dns", "tag": "dns-out"})
         outbounds = proxies
         final = "auto"
+        proxy_tag = "auto"
     else:
-        outbounds = [outbound, {"type": "direct", "tag": "direct"}]
+        outbounds = [outbound, {"type": "direct", "tag": "direct"},
+                     {"type": "dns", "tag": "dns-out"}]
         final = "proxy"
+        proxy_tag = "proxy"
     return {
         "log": {"level": "info", "timestamp": True, "output": LOG},
         "dns": {
-            # DNS идёт напрямую, а не через прокси: иначе sing-box ловит
-            # собственные DNS-запросы в tun и пишет «DNS query loopback».
-            # Трафик по IP при этом всё равно уходит в туннель.
+            # DoH по TCP внутри туннеля: имена работают даже на серверах,
+            # которые не пропускают UDP/DNS. Запросы к локальному DNS
+            # роутера (частные адреса) при этом идут напрямую.
+            "strategy": "prefer_ipv4",
             "servers": [
                 {"tag": "dns-local", "address": "223.5.5.5", "detour": "direct"},
-                {"tag": "dns-backup", "address": "1.1.1.1", "detour": "direct"},
+                {"tag": "dns-proxy", "address": "https://1.1.1.1/dns-query",
+                 "detour": proxy_tag},
             ],
-            "final": "dns-local",
+            "final": "dns-proxy",
         },
         "inbounds": [{
             "type": "tun",
@@ -390,11 +843,17 @@ def build_config(outbound, auto_servers=None):
         }],
         "outbounds": outbounds,
         "route": {
-            "rules": [{
-                "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
-                            "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"],
-                "outbound": "direct",
-            }],
+            "rules": [
+                {
+                    "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
+                                "169.254.0.0/16", "172.16.0.0/12",
+                                "192.168.0.0/16"],
+                    "outbound": "direct",
+                },
+                # Публичный DNS от приложений не отправляем сырым UDP через
+                # VPN: его резолвит sing-box через DoH (TCP) внутри туннеля.
+                {"port": 53, "outbound": "dns-out"},
+            ],
             "final": final,
             "auto_detect_interface": True,
         },
@@ -495,6 +954,9 @@ def ping_server(server, timeout=2.5):
         "index": server.get("index"),
         "name": server.get("name") or host or "сервер",
         "type": outbound.get("type"),
+        "sub": server.get("sub"),
+        "sub_name": server.get("sub_name"),
+        "key": server.get("key"),
         "transport": protocol_meta(outbound)["transport"],
         "security": protocol_meta(outbound)["security"],
         "ok": False,
@@ -617,11 +1079,9 @@ def start_selected():
     if not servers:
         return False
     if settings.get("auto"):
-        start(None, auto_servers=servers)
+        start(None, auto_servers=auto_order(settings))
         return True
-    index = common.to_int(settings.get("selected"), default=0,
-                          lo=0, hi=len(servers) - 1)
-    start(servers[index]["outbound"])
+    start(servers[selected_index(settings)]["outbound"])
     return True
 
 
@@ -688,19 +1148,41 @@ def status():
     alive, pid = running()
     settings = load_settings()
     servers = settings.get("servers") or []
+    subs = settings.get("subscriptions") or []
+    names = {item.get("id"): item.get("name") for item in subs}
+    counts = {}
+    for item in servers:
+        sub_id = item.get("sub")
+        counts[sub_id] = counts.get(sub_id, 0) + 1
+    selected = selected_index(settings)
     return {
         "ok": True,
         "running": alive,
         "pid": pid if alive else None,
         "tun": os.path.exists("/sys/class/net/%s" % TUN),
         "binary": os.path.isfile(BINARY),
-        "url_set": bool(settings.get("url")),
-        "url_hint": mask_url(settings.get("url")),
-        "servers": [{"index": i, "name": item.get("name"), "type": item.get("outbound", {}).get("type"),
+        "url_set": bool(subs),
+        "url_hint": mask_url(subs[0].get("url")) if subs else None,
+        "servers": [{"index": i, "key": item.get("key"), "name": item.get("name"),
+                     "sub": item.get("sub"), "sub_name": names.get(item.get("sub"), ""),
+                     "type": item.get("outbound", {}).get("type"),
                      "transport": protocol_meta(item.get("outbound"))["transport"],
                      "security": protocol_meta(item.get("outbound"))["security"]}
                     for i, item in enumerate(servers)],
-        "selected": settings.get("selected") or 0,
+        "subscriptions": [{
+            "id": item.get("id"),
+            "name": item.get("name"),
+            "url_hint": mask_url(item.get("url")),
+            "updated": item.get("updated") or 0,
+            "servers": counts.get(item.get("id"), 0),
+            "upload": item.get("upload") or 0,
+            "download": item.get("download") or 0,
+            "total": item.get("total") or 0,
+            "expire": item.get("expire") or 0,
+            "truncated": bool(item.get("truncated")),
+        } for item in subs],
+        "selected": selected,
+        "selected_key": (servers[selected].get("key") if servers else ""),
         "auto": bool(settings.get("auto")),
         "autostart": os.path.exists(AUTOSTART),
         "log": log_tail(10) if alive else None,
@@ -723,8 +1205,16 @@ def main():
         if not url.startswith(("http://", "https://")):
             common.fail(400, "Нужна https-ссылка на подписку")
             return
+        settings = load_settings()
+        existing = find_subscription(settings, subscription_id(url))
+        if existing is None:
+            existing = next((item for item in settings.get("subscriptions") or []
+                             if item.get("url") == url), None)
+        if existing is None and len(settings.get("subscriptions") or []) >= MAX_SUBSCRIPTIONS:
+            common.fail(409, "Слишком много подписок (максимум %d)" % MAX_SUBSCRIPTIONS)
+            return
         try:
-            text = fetch(url)
+            text, headers = fetch_subscription(url)
         except ValueError as exc:
             common.fail(400, "Некорректный адрес подписки: %s" % exc)
             return
@@ -736,12 +1226,65 @@ def main():
             common.fail(422, "В подписке не найдено поддерживаемых серверов",
                         hint="поддерживаются vless, vmess, trojan, shadowsocks")
             return
-        settings = load_settings()
-        settings["url"] = url
-        settings["servers"] = servers
-        settings["selected"] = 0
+        try:
+            settings, count, updated = apply_subscription(settings, url, servers, headers)
+        except ValueError as exc:
+            code = 409 if ("Слишком много" in str(exc) or "лимит" in str(exc)) else 422
+            common.fail(code, str(exc))
+            return
         save_settings(settings)
-        common.respond(200, {"ok": True, "servers": status()["servers"], "url_hint": mask_url(url)})
+        result = status()
+        result.update({"subscription_id": subscription_id(url), "count": count,
+                       "updated": bool(updated)})
+        common.respond(200, result)
+        return
+
+    if data.get("refresh") is not None:
+        sub_id = str(data.get("refresh") or "").strip()
+        settings = load_settings()
+        subscription = find_subscription(settings, sub_id)
+        if subscription is None:
+            common.fail(404, "Подписка не найдена")
+            return
+        url = str(subscription.get("url") or "").strip()
+        if not url:
+            common.fail(400, "У этой подписки нет ссылки для обновления")
+            return
+        try:
+            text, headers = fetch_subscription(url)
+        except ValueError as exc:
+            common.fail(400, "Некорректный адрес подписки: %s" % exc)
+            return
+        except Exception as exc:  # noqa: BLE001
+            common.fail(502, "Не удалось обновить подписку: %s" % exc)
+            return
+        servers = parse_subscription(text)
+        if not servers:
+            common.fail(422, "В подписке не найдено поддерживаемых серверов")
+            return
+        try:
+            settings, count, _updated = apply_subscription(settings, url, servers, headers)
+        except ValueError as exc:
+            code = 409 if ("Слишком много" in str(exc) or "лимит" in str(exc)) else 422
+            common.fail(code, str(exc))
+            return
+        save_settings(settings)
+        result = status()
+        result.update({"refreshed": sub_id, "count": count})
+        common.respond(200, result)
+        return
+
+    if data.get("delete_sub") is not None:
+        sub_id = str(data.get("delete_sub") or "").strip()
+        settings = load_settings()
+        if find_subscription(settings, sub_id) is None:
+            common.fail(404, "Подписка не найдена")
+            return
+        settings = delete_subscription(settings, sub_id)
+        save_settings(settings)
+        result = status()
+        result.update({"deleted": sub_id})
+        common.respond(200, result)
         return
 
     if common.truthy(data.get("start")):
@@ -750,14 +1293,18 @@ def main():
         if not servers:
             common.fail(400, "Сначала сохраните подписку", hint="POST {\"url\": \"https://...\"}")
             return
-        index = common.to_int(data.get("index"), default=settings.get("selected") or 0,
-                              lo=0, hi=len(servers) - 1)
+        current = selected_index(settings)
+        if data.get("index") is not None:
+            index = common.to_int(data.get("index"), default=current,
+                                  lo=0, hi=len(servers) - 1)
+        else:
+            index = current
         verify = True
         if "verify" in data:
             verify = common.truthy(data.get("verify"))
         try:
             if settings.get("auto"):
-                pid = start(None, auto_servers=servers, verify=verify)
+                pid = start(None, auto_servers=auto_order(settings), verify=verify)
                 server_name = "автовыбор"
             else:
                 pid = start(servers[index]["outbound"], verify=verify)
@@ -767,6 +1314,7 @@ def main():
             return
         if not settings.get("auto"):
             settings["selected"] = index
+            settings["selected_key"] = servers[index].get("key") or ""
             save_settings(settings)
         time.sleep(0.5)
         common.ok(running=True, pid=pid, tun=os.path.exists("/sys/class/net/%s" % TUN),
@@ -787,10 +1335,9 @@ def main():
         if running()[0] and servers:
             try:
                 if enabled:
-                    start(None, auto_servers=servers)
+                    start(None, auto_servers=auto_order(settings))
                 else:
-                    index = common.to_int(settings.get("selected"), default=0,
-                                          lo=0, hi=len(servers) - 1)
+                    index = selected_index(settings)
                     start(servers[index]["outbound"])
             except Exception as exc:  # noqa: BLE001
                 common.fail(502, "VPN не перезапустился: %s" % exc,
@@ -812,14 +1359,18 @@ def main():
                              "доступность через туннель, а не прямой доступ к серверам")
             return
         try:
+            sub_names = {item.get("id"): item.get("name")
+                         for item in settings.get("subscriptions") or []}
+            pingable = [dict(item, sub_name=sub_names.get(item.get("sub"), ""))
+                        for item in servers]
             if data.get("index") is not None:
                 index = common.to_int(data.get("index"), default=0,
                                       lo=0, hi=len(servers) - 1)
-                server = dict(servers[index])
+                server = dict(pingable[index])
                 server["index"] = index
                 results = ping_servers([server], workers=1, deadline=8.0)
             else:
-                results = ping_servers(servers)
+                results = ping_servers(pingable)
         except Exception as exc:  # noqa: BLE001
             common.fail(500, "Проверка серверов не удалась: %s" % exc)
             return

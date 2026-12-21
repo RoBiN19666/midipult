@@ -488,6 +488,17 @@
     el.btnVpnSave.addEventListener('click', saveVpn);
     el.btnVpnToggle.addEventListener('click', toggleVpn);
     if (el.btnVpnPing) el.btnVpnPing.addEventListener('click', pingVpn);
+    if (el.vpnSubs) el.vpnSubs.addEventListener('click', function (ev) {
+      var target = ev.target;
+      if (!target || !target.closest) return;
+      var refresh = target.closest('[data-vpn-sub-refresh]');
+      if (refresh) {
+        refreshVpnSub(refresh.getAttribute('data-vpn-sub-refresh'));
+        return;
+      }
+      var remove = target.closest('[data-vpn-sub-delete]');
+      if (remove) deleteVpnSub(remove.getAttribute('data-vpn-sub-delete'));
+    });
     if (el.vpnAuto) el.vpnAuto.addEventListener('change', toggleVpnAuto);
     el.vpnUrl.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter') {

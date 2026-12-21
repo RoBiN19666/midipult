@@ -446,6 +446,19 @@ def test_vpn_parsing():
     check("vpn: LAN из CGNAT и link-local не уходит в туннель",
           "100.64.0.0/10" in direct_cidrs and "169.254.0.0/16" in direct_cidrs,
           str(direct_cidrs))
+    dns_servers = {item.get("tag"): item for item in config["dns"]["servers"]}
+    check("vpn: DNS резолвится через DoH внутри туннеля",
+          config["dns"]["final"] == "dns-proxy"
+          and dns_servers["dns-proxy"].get("detour") == "proxy"
+          and dns_servers["dns-proxy"].get("address", "").startswith("https://"),
+          str(config["dns"]))
+    check("vpn: публичный DNS перехвачен, локальный остаётся напрямую",
+          config["route"]["rules"][0].get("outbound") == "direct"
+          and any(rule.get("port") == 53 and rule.get("outbound") == "dns-out"
+                  for rule in config["route"]["rules"]))
+    check("vpn: dns-out есть в outbounds",
+          any(item.get("type") == "dns" and item.get("tag") == "dns-out"
+              for item in config["outbounds"]))
     auto_servers = [
         {"name": "A", "outbound": {
             "type": "vless", "tag": "proxy", "server": "127.0.0.1",
@@ -464,6 +477,14 @@ def test_vpn_parsing():
     check("vpn: urltest проверяет серверы и переключается",
           urltest and urltest.get("url") and urltest.get("interval") == "3m"
           and urltest.get("tolerance") == 50, str(urltest))
+    check("vpn: urltest проверяет серверы по IP, без DNS",
+          urltest and urltest.get("url") == "https://1.1.1.1/cdn-cgi/trace",
+          str(urltest))
+    auto_dns = {item.get("tag"): item for item in auto_config["dns"]["servers"]}
+    check("vpn: в автовыборе DoH идёт через группу auto",
+          auto_config["route"]["final"] == "auto"
+          and auto_dns["dns-proxy"].get("detour") == "auto",
+          str(auto_config["dns"]))
 
 
 def test_vpn_ping():
@@ -617,6 +638,255 @@ def test_vpn_tunnel_probe():
               {"transport": "grpc", "security": "none"})
     finally:
         vpn.common.run = old_run
+
+
+def test_vpn_parser_transports():
+    import base64
+    import json
+
+    vless = vpn.parse_link(
+        "vless://11111111-2222-3333-4444-555555555555@example.com:443"
+        "?security=tls&type=httpupgrade&sni=example.com&alpn=h2,http/1.1"
+        "&fp=firefox&host=cdn.example&path=%2Fup#X")
+    check("vpn: vless httpupgrade", vless and vless["outbound"]["transport"] ==
+          {"type": "httpupgrade", "path": "/up", "host": "cdn.example"},
+          str(vless and vless["outbound"].get("transport")))
+    check("vpn: alpn и fp переносятся в tls",
+          vless and vless["outbound"]["tls"].get("alpn") == ["h2", "http/1.1"]
+          and vless["outbound"]["tls"]["utls"]["fingerprint"] == "firefox",
+          str(vless and vless["outbound"].get("tls")))
+    check("vpn: неподдерживаемый транспорт пропускается",
+          vpn.parse_link("vless://uuid@example.com:443?security=tls&type=xhttp#X")
+          is None)
+    check("vpn: raw — это tcp",
+          vpn.parse_link("vless://uuid@example.com:443?security=tls&type=raw#X")
+          ["outbound"].get("transport") is None)
+    check("vpn: reality без fp получает chrome",
+          vpn.parse_link("vless://uuid@example.com:443?security=reality"
+                         "&pbk=key&sid=ab&type=tcp#R")["outbound"]["tls"]
+          ["utls"]["fingerprint"] == "chrome")
+
+    trojan = vpn.parse_link(
+        "trojan://pw@example.org:443?type=grpc&serviceName=svc&sni=example.org#T")
+    check("vpn: trojan grpc",
+          trojan and trojan["outbound"]["transport"] ==
+          {"type": "grpc", "service_name": "svc"},
+          str(trojan and trojan["outbound"].get("transport")))
+
+    vmess_data = {"v": "2", "ps": "VM", "add": "1.2.3.4", "port": "443",
+                  "id": "uuid", "aid": "0", "net": "grpc", "path": "svc",
+                  "host": "vm.example", "tls": "tls"}
+    vmess = vpn.parse_link("vmess://" + base64.b64encode(
+        json.dumps(vmess_data).encode()).decode())
+    check("vpn: vmess grpc",
+          vmess and vmess["outbound"]["transport"] ==
+          {"type": "grpc", "service_name": "svc"},
+          str(vmess and vmess["outbound"].get("transport")))
+
+
+def test_vpn_subscriptions():
+    import base64
+
+    def parsed(name, server):
+        return {"name": name, "outbound": {
+            "type": "vless", "tag": "proxy", "server": server,
+            "server_port": 443, "uuid": "uuid-" + name,
+            "tls": {"enabled": True, "server_name": server},
+        }}
+
+    settings = vpn.normalize_settings({})
+    settings, count, updated = vpn.apply_subscription(
+        settings, "https://sub.example/a",
+        [parsed("A1", "a1.example"), parsed("A2", "a2.example")],
+        {"profile-title": "base64:" + base64.b64encode("Provider A".encode()).decode(),
+         "subscription-userinfo": "upload=10; download=20; total=100; expire=1700000000"})
+    check("vpn: первая подписка добавлена",
+          count == 2 and not updated and len(settings["subscriptions"]) == 1)
+    sub = settings["subscriptions"][0]
+    check("vpn: имя и трафик из заголовков подписки",
+          sub["name"] == "Provider A" and sub["upload"] == 10
+          and sub["download"] == 20 and sub["total"] == 100
+          and sub["expire"] == 1700000000, str(sub))
+    check("vpn: серверы привязаны к подписке и имеют ключи",
+          all(item["sub"] == sub["id"] and item["key"]
+              for item in settings["servers"]))
+    check("vpn: выбран первый сервер",
+          settings["servers"][settings["selected"]]["name"] == "A1")
+    check("vpn: profile-title в base64",
+          vpn.decode_profile_title(
+              "base64:" + base64.b64encode("Мой VPN".encode()).decode()) == "Мой VPN")
+    check("vpn: subscription-userinfo разобран",
+          vpn.decode_userinfo("upload=1; download=2; total=3; expire=4") ==
+          {"upload": 1, "download": 2, "total": 3, "expire": 4})
+
+    settings, count, updated = vpn.apply_subscription(
+        settings, "https://sub.example/b", [parsed("B1", "b1.example")],
+        {"profile-title": "Provider B"})
+    check("vpn: вторая подписка добавляется рядом",
+          count == 1 and not updated and len(settings["subscriptions"]) == 2
+          and len(settings["servers"]) == 3)
+    check("vpn: выбор прежней подписки сохранён",
+          settings["servers"][settings["selected"]]["name"] == "A1")
+
+    b_key = next(item["key"] for item in settings["servers"]
+                 if item["name"] == "B1")
+    settings = vpn.normalize_settings({**settings, "selected_key": b_key})
+    check("vpn: сервер выбирается по ключу",
+          settings["servers"][settings["selected"]]["name"] == "B1")
+
+    settings, count, updated = vpn.apply_subscription(
+        settings, "https://sub.example/a",
+        [parsed("A1", "a1.example"), parsed("A3", "a3.example")], {})
+    check("vpn: обновление подписки заменяет только её серверы",
+          updated and count == 2 and len(settings["servers"]) == 3
+          and [item["name"] for item in settings["servers"]] == ["A1", "A3", "B1"])
+    check("vpn: обновление не сбивает выбранный сервер другой подписки",
+          settings["servers"][settings["selected"]]["name"] == "B1")
+    check("vpn: без заголовков имя и трафик подписки сохраняются",
+          settings["subscriptions"][0]["name"] == "Provider A"
+          and settings["subscriptions"][0]["total"] == 100)
+
+    a1_key = next(item["key"] for item in settings["servers"]
+                  if item["name"] == "A1")
+    settings = vpn.normalize_settings({**settings, "selected_key": a1_key})
+    settings, count, updated = vpn.apply_subscription(
+        settings, "https://sub.example/a", [parsed("A3", "a3.example")], {})
+    check("vpn: исчезнувший выбранный сервер заменяется первым из подписки",
+          settings["servers"][settings["selected"]]["name"] == "A3")
+
+    settings = vpn.delete_subscription(
+        settings, vpn.subscription_id("https://sub.example/b"))
+    check("vpn: удаление подписки убирает её серверы",
+          len(settings["subscriptions"]) == 1
+          and [item["name"] for item in settings["servers"]] == ["A3"])
+    settings, count, updated = vpn.apply_subscription(
+        settings, "https://sub.example/a", [parsed("A3", "a3.example")], {})
+    check("vpn: та же ссылка обновляет, а не дублирует подписку",
+          updated and len(settings["subscriptions"]) == 1 and count == 1)
+
+    legacy = vpn.normalize_settings({
+        "url": "https://sub.example/old",
+        "servers": [parsed("L1", "l1.example"), parsed("L2", "l2.example")],
+        "selected": 1,
+    })
+    check("vpn: старый vpn.json мигрирует в подписку",
+          len(legacy["subscriptions"]) == 1
+          and legacy["subscriptions"][0]["url"] == "https://sub.example/old"
+          and len(legacy["servers"]) == 2
+          and legacy["servers"][legacy["selected"]]["name"] == "L2"
+          and legacy["selected_key"] == legacy["servers"][1]["key"])
+    check("vpn: активный сервер идёт первым в urltest",
+          [item["name"] for item in vpn.auto_order(legacy)] == ["L2", "L1"])
+
+    old_load = vpn.load_settings
+    old_running = vpn.running
+    try:
+        vpn.load_settings = lambda: legacy
+        vpn.running = lambda: (False, None)
+        state = vpn.status()
+        check("vpn: статус отдаёт подписки, трафик и ключи серверов",
+              state["url_set"] and len(state["subscriptions"]) == 1
+              and state["subscriptions"][0]["url_hint"].startswith(
+                  "https://sub.example/")
+              and state["servers"][0]["key"] == legacy["servers"][0]["key"]
+              and state["selected"] == legacy["selected"],
+              str(state))
+    finally:
+        vpn.load_settings = old_load
+        vpn.running = old_running
+
+
+def test_vpn_api_subscriptions():
+    old_load = vpn.load_settings
+    old_save = vpn.save_settings
+    old_fetch = vpn.fetch_subscription
+    old_running = vpn.running
+    old_params = vpn.common.params
+    old_respond = vpn.common.respond
+    old_fail = vpn.common.fail
+    store = {"settings": vpn.normalize_settings({})}
+    captured = []
+
+    def fake_fetch(url, timeout=20):
+        if url.endswith("/a"):
+            return ("vless://u1@a1.example:443?security=tls#A1\n"
+                    "vless://u2@a2.example:443?security=tls#A2"), {
+                "profile-title": "Provider A",
+                "subscription-userinfo": "total=100",
+            }
+        return ("vless://u3@b1.example:443?security=tls#B1"), {
+            "profile-title": "Provider B",
+        }
+
+    def fake_respond(status, payload, headers=None):
+        captured.append((status, payload))
+
+    def fake_fail(status, message, **extra):
+        payload = {"error": message}
+        payload.update(extra)
+        captured.append((status, payload))
+
+    def call(params):
+        captured.clear()
+        vpn.common.params = lambda: dict(params)
+        vpn.main()
+        return captured[-1]
+
+    try:
+        vpn.load_settings = lambda: store["settings"]
+        vpn.save_settings = lambda data: store.__setitem__(
+            "settings", vpn.normalize_settings(data))
+        vpn.fetch_subscription = fake_fetch
+        vpn.running = lambda: (False, None)
+        vpn.common.respond = fake_respond
+        vpn.common.fail = fake_fail
+
+        status, payload = call({"url": "https://sub.example/a"})
+        check("vpn api: подписка добавляется по url",
+              status == 200 and payload.get("count") == 2
+              and not payload.get("updated")
+              and len(payload.get("subscriptions") or []) == 1,
+              "%s %s" % (status, payload))
+        status, payload = call({"url": "https://sub.example/b"})
+        check("vpn api: вторая подписка добавляется рядом",
+              status == 200 and payload.get("count") == 1
+              and len(payload.get("subscriptions") or []) == 2
+              and len(payload.get("servers") or []) == 3,
+              "%s %s" % (status, payload))
+
+        subs = payload.get("subscriptions") or []
+        sid_a = next(item["id"] for item in subs if item["name"] == "Provider A")
+        sid_b = next(item["id"] for item in subs if item["name"] == "Provider B")
+        status, payload = call({"refresh": sid_a})
+        check("vpn api: подписка обновляется по id",
+              status == 200 and payload.get("refreshed") == sid_a
+              and payload.get("count") == 2,
+              "%s %s" % (status, payload))
+        status, payload = call({"delete_sub": sid_b})
+        check("vpn api: подписка удаляется по id",
+              status == 200 and payload.get("deleted") == sid_b
+              and len(payload.get("subscriptions") or []) == 1
+              and len(payload.get("servers") or []) == 2,
+              "%s %s" % (status, payload))
+        status, payload = call({"url": "https://sub.example/a"})
+        check("vpn api: повторная ссылка обновляет подписку",
+              status == 200 and payload.get("updated") is True
+              and len(payload.get("subscriptions") or []) == 1,
+              "%s %s" % (status, payload))
+
+        vpn.running = lambda: (True, 123)
+        status, payload = call({"action": "ping"})
+        check("vpn api: пинг запрещён при включённом VPN",
+              status == 409 and "туннель" in payload.get("error", ""),
+              "%s %s" % (status, payload))
+    finally:
+        vpn.load_settings = old_load
+        vpn.save_settings = old_save
+        vpn.fetch_subscription = old_fetch
+        vpn.running = old_running
+        vpn.common.params = old_params
+        vpn.common.respond = old_respond
+        vpn.common.fail = old_fail
 
 
 def test_glagol_device_selection():
@@ -3707,6 +3977,9 @@ def main():
         test_vpn_parsing,
         test_vpn_ping,
         test_vpn_tunnel_probe,
+        test_vpn_parser_transports,
+        test_vpn_subscriptions,
+        test_vpn_api_subscriptions,
         test_discovery_payload,
         test_update_release_filter,
         test_update_beta_channel,

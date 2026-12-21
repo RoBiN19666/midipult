@@ -184,6 +184,7 @@ def test_vpn_toggle():
     html = read(os.path.join(ROOT, "index.html"))
     vpn_py = read(os.path.join(ROOT, "cgi-bin", "vpn.py"))
     logs_py = read(os.path.join(ROOT, "cgi-bin", "logs.py"))
+    common_py = read(os.path.join(ROOT, "cgi-bin", "common.py"))
     init_sh = read(os.path.join(ROOT, "init.d", "S99mypult"))
     check("VPN: один тумблер вместо двух кнопок",
           'id="btnVpnToggle"' in html
@@ -215,6 +216,17 @@ def test_vpn_toggle():
     check("VPN: автозапуск при загрузке не отключает VPN без проверки сети",
           '{"start":1,"verify":0}' in init_sh
           and "verify=True" in vpn_py and '"verify" in data' in vpn_py)
+    check("VPN: несколько подписок — список, обновление и удаление",
+          'id="vpnSubs"' in html and "function renderVpnSubs" in html
+          and "function refreshVpnSub" in html and "function deleteVpnSub" in html
+          and "data-vpn-sub-refresh" in html and "data-vpn-sub-delete" in html)
+    check("VPN: обновление и удаление подписок только POST",
+          '"refresh"' in common_py and '"delete_sub"' in common_py
+          and 'data.get("refresh")' in vpn_py and 'data.get("delete_sub")' in vpn_py)
+    check("VPN: серверы помнят подписку и выбор по ключу",
+          "def normalize_settings" in vpn_py and "selected_key" in vpn_py
+          and "def apply_subscription" in vpn_py
+          and "subscription-userinfo" in vpn_py and "profile-title" in vpn_py)
 
 
 def test_custom_select():
