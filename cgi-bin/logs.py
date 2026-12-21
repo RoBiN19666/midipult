@@ -17,6 +17,7 @@ LOGS = {
     "mypult": "/tmp/mypult.log",
     "voice": "/data/mypult/voice.log",
     "lighttpd": "/tmp/mypult-lighttpd-error.log",
+    "vpn": "/data/mypult/vpn/sing-box.log",
 }
 
 

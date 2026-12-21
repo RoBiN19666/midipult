@@ -442,6 +442,10 @@ def test_vpn_parsing():
     config = vpn.build_config(servers[0]["outbound"])
     check("vpn: конфиг с tun", config["inbounds"][0]["type"] == "tun")
     check("vpn: final на proxy", config["route"]["final"] == "proxy")
+    direct_cidrs = config["route"]["rules"][0]["ip_cidr"]
+    check("vpn: LAN из CGNAT и link-local не уходит в туннель",
+          "100.64.0.0/10" in direct_cidrs and "169.254.0.0/16" in direct_cidrs,
+          str(direct_cidrs))
     auto_servers = [
         {"name": "A", "outbound": {
             "type": "vless", "tag": "proxy", "server": "127.0.0.1",
@@ -560,6 +564,59 @@ def test_vpn_ping():
         vpn.running = old_running
         vpn.load_settings = old_load
         vpn.start = old_start
+
+
+def test_vpn_tunnel_probe():
+    old_run = vpn.common.run
+    calls = []
+    answers = iter([
+        (28, "", "timeout"),
+        (0, "204", ""),
+    ])
+
+    def fake_run(argv, timeout=6.0):
+        calls.append((argv, timeout))
+        return next(answers)
+
+    try:
+        vpn.common.run = fake_run
+        check("vpn: туннель проверяется повторно, а не один раз",
+              vpn.wait_tunnel(attempts=2, pause=0, timeout=1))
+        check("vpn: проверка туннеля идёт через curl с таймаутом",
+              len(calls) == 2
+              and calls[0][0][0] == "/opt/bin/curl"
+              and "-m" in calls[0][0] and calls[0][1] == 4.0,
+              str(calls[:2]))
+
+        vpn.common.run = lambda argv, timeout=6.0: (124, "", "timeout")
+        check("vpn: таймаут curl не считается живым туннелем",
+              not vpn.tunnel_online(1.0))
+        vpn.common.run = lambda argv, timeout=6.0: (0, "", "")
+        check("vpn: пустой ответ curl не считается живым туннелем",
+              not vpn.tunnel_online(1.0))
+
+        vpn.common.run = lambda argv, timeout=6.0: (0, "503", "")
+        check("vpn: HTTP-ошибка не считается живым туннелем",
+              not vpn.tunnel_online(1.0))
+        vpn.common.run = lambda argv, timeout=6.0: (
+            127, "", "/opt/bin/curl: not found")
+        check("vpn: без curl туннель не считается мёртвым",
+              vpn.tunnel_online(1.0))
+
+        check("vpn: транспорт и шифрование сервера видны",
+              vpn.protocol_meta({
+                  "tls": {"enabled": True},
+                  "transport": {"type": "ws"},
+              }) == {"transport": "ws", "security": "tls"})
+        check("vpn: reality отличается от tls",
+              vpn.protocol_meta({
+                  "tls": {"enabled": True, "reality": {"enabled": True}},
+              })["security"] == "reality")
+        check("vpn: у сервера без TLS видно отсутствие шифрования",
+              vpn.protocol_meta({"transport": {"type": "grpc"}}) ==
+              {"transport": "grpc", "security": "none"})
+    finally:
+        vpn.common.run = old_run
 
 
 def test_glagol_device_selection():
@@ -3519,6 +3576,29 @@ def test_network_watch_policy():
               for i in (1, 2, 3, 4, 5, 6, 20)]
     check("netwatch: паузы растут и ограничены 15 минутами",
           delays == [180, 180, 300, 600, 900, 900, 900], str(delays))
+    old_tunnel = state_daemon.vpn.tunnel_online
+    try:
+        state_daemon.vpn.tunnel_online = lambda timeout=4.0: False
+        stop, fails = state_daemon.vpn_health_check(0)
+        check("vpn-сторож: один сбой не выключает VPN",
+              not stop and fails == 1, "%s/%s" % (stop, fails))
+        stop, fails = state_daemon.vpn_health_check(1)
+        check("vpn-сторож: два сбоя подряд выключают VPN",
+              stop and fails == 2, "%s/%s" % (stop, fails))
+        state_daemon.vpn.tunnel_online = lambda timeout=4.0: True
+        stop, fails = state_daemon.vpn_health_check(1)
+        check("vpn-сторож: живой туннель сбрасывает счётчик",
+              not stop and fails == 0, "%s/%s" % (stop, fails))
+
+        def broken_probe(timeout=4.0):
+            raise RuntimeError("probe failed")
+
+        state_daemon.vpn.tunnel_online = broken_probe
+        stop, fails = state_daemon.vpn_health_check(0)
+        check("vpn-сторож: ошибка проверки считается сбоем",
+              not stop and fails == 1, "%s/%s" % (stop, fails))
+    finally:
+        state_daemon.vpn.tunnel_online = old_tunnel
 
 
 def test_display_clock_timezone():
@@ -3626,6 +3706,7 @@ def main():
         test_state_player_fresh,
         test_vpn_parsing,
         test_vpn_ping,
+        test_vpn_tunnel_probe,
         test_discovery_payload,
         test_update_release_filter,
         test_update_beta_channel,

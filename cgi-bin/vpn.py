@@ -5,6 +5,7 @@
     POST /cgi-bin/vpn.py {"url": "https://..."}   — сохранить подписку и разобрать
     GET  /cgi-bin/vpn.py?info=1                   — статус, серверы, настройки
     POST /cgi-bin/vpn.py {"start": 1, "index": 0} — поднять туннель
+    POST /cgi-bin/vpn.py {"start": 1, "verify": 0} — поднять без проверки интернета
     POST /cgi-bin/vpn.py {"stop": 1}              — опустить
     POST /cgi-bin/vpn.py {"auto": 1}              — автовыбор лучшего сервера
     GET  /cgi-bin/vpn.py?log=1                    — последние строки лога
@@ -47,6 +48,10 @@ LOG = os.path.join(VPN_DIR, "sing-box.log")
 AUTOSTART = os.path.join(BASE, "vpn.autostart")
 VERSION = "1.10.7"
 TUN = "tun0"
+TUNNEL_PROBES = (
+    "https://www.gstatic.com/generate_204",
+    "https://ya.ru/",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -386,7 +391,8 @@ def build_config(outbound, auto_servers=None):
         "outbounds": outbounds,
         "route": {
             "rules": [{
-                "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+                "ip_cidr": ["127.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10",
+                            "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"],
                 "outbound": "direct",
             }],
             "final": final,
@@ -489,6 +495,8 @@ def ping_server(server, timeout=2.5):
         "index": server.get("index"),
         "name": server.get("name") or host or "сервер",
         "type": outbound.get("type"),
+        "transport": protocol_meta(outbound)["transport"],
+        "security": protocol_meta(outbound)["security"],
         "ok": False,
         "ms": None,
         "error": None,
@@ -507,6 +515,17 @@ def ping_server(server, timeout=2.5):
     except OSError as exc:
         result["error"] = str(exc)[:120] or "нет ответа"
     return result
+
+
+def protocol_meta(outbound):
+    """Транспорт и тип шифрования сервера — для списка и диагностики."""
+    outbound = outbound or {}
+    tls = outbound.get("tls") or {}
+    security = "none"
+    if tls.get("enabled"):
+        security = "reality" if (tls.get("reality") or {}).get("enabled") else "tls"
+    transport = (outbound.get("transport") or {}).get("type") or "tcp"
+    return {"transport": transport, "security": security}
 
 
 def ping_servers(servers, timeout=2.5, workers=12, deadline=30.0):
@@ -559,6 +578,38 @@ def ping_servers(servers, timeout=2.5, workers=12, deadline=30.0):
     return out
 
 
+def tunnel_online(timeout=4.0):
+    """Проверить, что трафик через поднятый tun0 доходит до интернета.
+
+    Запрос идёт обычным curl, то есть по системному маршруту через tun.
+    Поэтому «сервер принял TCP» ещё не значит, что VPN работает: эта
+    проверка ловит именно случай, когда интернет через туннель пропал.
+    """
+    for url in TUNNEL_PROBES:
+        code, out, err = common.run(
+            ["/opt/bin/curl", "-4", "-s", "-o", "/dev/null",
+             "-w", "%{http_code}", "-m", str(timeout), url],
+            timeout=timeout + 3)
+        if code == 127 and "not found" in (err or ""):
+            # curl нет — проверить нечем; не выключаем рабочий VPN из-за этого.
+            return True
+        answer = (out or "").strip()
+        if code == 0 and answer.isdigit() and 200 <= int(answer) < 400:
+            return True
+    return False
+
+
+def wait_tunnel(attempts=3, pause=1.5, timeout=4.0):
+    """Подождать, пока туннель начнёт пропускать трафик."""
+    attempts = max(1, int(attempts))
+    for index in range(attempts):
+        if tunnel_online(timeout=timeout):
+            return True
+        if index + 1 < attempts:
+            time.sleep(pause)
+    return False
+
+
 def start_selected():
     """Поднять VPN: выбранный сервер или автовыбор по настройке."""
     settings = load_settings()
@@ -586,7 +637,7 @@ def restart_if_running():
     return start_selected()
 
 
-def start(outbound, auto_servers=None):
+def start(outbound, auto_servers=None, verify=True):
     stop()
     os.makedirs(VPN_DIR, exist_ok=True)
     if auto_servers:
@@ -622,6 +673,13 @@ def start(outbound, auto_servers=None):
     time.sleep(2.5)
     if proc.poll() is not None:
         raise RuntimeError("sing-box завершился: %s" % log_tail(6))
+    if verify and not wait_tunnel():
+        # Не оставляем колонку без интернета: если туннель не пропускает
+        # трафик, выключаем его и показываем ошибку с логом sing-box.
+        stop()
+        raise RuntimeError(
+            "туннель поднят, но интернет через него не работает — VPN остановлен. "
+            "Сервер не подходит или заблокирован.")
 
     return proc.pid
 
@@ -638,7 +696,9 @@ def status():
         "binary": os.path.isfile(BINARY),
         "url_set": bool(settings.get("url")),
         "url_hint": mask_url(settings.get("url")),
-        "servers": [{"index": i, "name": item.get("name"), "type": item.get("outbound", {}).get("type")}
+        "servers": [{"index": i, "name": item.get("name"), "type": item.get("outbound", {}).get("type"),
+                     "transport": protocol_meta(item.get("outbound"))["transport"],
+                     "security": protocol_meta(item.get("outbound"))["security"]}
                     for i, item in enumerate(servers)],
         "selected": settings.get("selected") or 0,
         "auto": bool(settings.get("auto")),
@@ -692,12 +752,15 @@ def main():
             return
         index = common.to_int(data.get("index"), default=settings.get("selected") or 0,
                               lo=0, hi=len(servers) - 1)
+        verify = True
+        if "verify" in data:
+            verify = common.truthy(data.get("verify"))
         try:
             if settings.get("auto"):
-                pid = start(None, auto_servers=servers)
+                pid = start(None, auto_servers=servers, verify=verify)
                 server_name = "автовыбор"
             else:
-                pid = start(servers[index]["outbound"])
+                pid = start(servers[index]["outbound"], verify=verify)
                 server_name = servers[index].get("name")
         except Exception as exc:  # noqa: BLE001
             common.fail(502, "VPN не поднялся: %s" % exc, log=log_tail(20))
@@ -741,6 +804,12 @@ def main():
         servers = settings.get("servers") or []
         if not servers:
             common.fail(400, "Сначала сохраните подписку")
+            return
+        if running()[0]:
+            common.fail(409, "VPN включён: проверка идёт через туннель. "
+                             "Выключите VPN, чтобы проверить серверы напрямую",
+                        hint="при включённом VPN «Проверить пинг» показывает "
+                             "доступность через туннель, а не прямой доступ к серверам")
             return
         try:
             if data.get("index") is not None:

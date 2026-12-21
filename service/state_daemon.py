@@ -288,6 +288,25 @@ def netwatch_retry_delay(attempt):
     return min(900, 300 * (attempt - 2))
 
 
+VPN_WATCH_FAILS = 2
+
+
+def vpn_health_check(failures):
+    """Один шаг VPN-сторожа: вернуть (пора ли выключить, сбоев подряд).
+
+    Проверка идёт тем же путём, что и обычный трафик колонки — через tun.
+    Два сбоя подряд означают, что VPN включён, а интернета через него нет;
+    такой туннель лучше опустить, чем оставлять колонку без сети.
+    """
+    try:
+        if vpn.tunnel_online():
+            return False, 0
+    except Exception:  # noqa: BLE001
+        pass
+    failures += 1
+    return failures >= VPN_WATCH_FAILS, failures
+
+
 def network_watch_loop():
     """Сторож Wi-Fi: после долгой потери сети сам переподключает колонку.
 
@@ -303,6 +322,7 @@ def network_watch_loop():
     next_attempt = 0.0
     vpn_restore_pending = False
     vpn_retry_at = 0.0
+    vpn_health_failures = 0
     while True:
         try:
             ok = network.network_ok()
@@ -334,11 +354,26 @@ def network_watch_loop():
                     vpn_retry_at = now + 120
                     print(time.strftime("%H:%M:%S"),
                           "netwatch: перезапуск VPN не удался:", exc, flush=True)
+            try:
+                if vpn.running()[0]:
+                    stop_vpn, vpn_health_failures = vpn_health_check(vpn_health_failures)
+                    if stop_vpn:
+                        vpn.stop()
+                        vpn_health_failures = 0
+                        print(time.strftime("%H:%M:%S"),
+                              "vpn: туннель не пропускает интернет — VPN остановлен",
+                              flush=True)
+                else:
+                    vpn_health_failures = 0
+            except Exception as exc:  # noqa: BLE001
+                print(time.strftime("%H:%M:%S"), "vpn: проверка состояния:",
+                      exc, flush=True)
             down_checks = 0
             attempts = 0
             next_attempt = 0.0
         else:
             down_checks += 1
+            vpn_health_failures = 0
             try:
                 if vpn.running()[0]:
                     vpn_restore_pending = True

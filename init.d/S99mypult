@@ -629,7 +629,7 @@ start_vpn_auto() {
         i=$((i + 1))
     done
     /opt/bin/curl -s -m 120 -X POST "http://127.0.0.1:8055/cgi-bin/vpn.py" \
-        -H "Content-Type: application/json" -d '{"start":1}' >>"$LOG" 2>&1
+        -H "Content-Type: application/json" -d '{"start":1,"verify":0}' >>"$LOG" 2>&1
     log "vpn: автозапуск выполнен"
 }
 

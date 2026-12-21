@@ -183,6 +183,8 @@ def test_js_syntax():
 def test_vpn_toggle():
     html = read(os.path.join(ROOT, "index.html"))
     vpn_py = read(os.path.join(ROOT, "cgi-bin", "vpn.py"))
+    logs_py = read(os.path.join(ROOT, "cgi-bin", "logs.py"))
+    init_sh = read(os.path.join(ROOT, "init.d", "S99mypult"))
     check("VPN: один тумблер вместо двух кнопок",
           'id="btnVpnToggle"' in html
           and 'id="btnVpnStart"' not in html
@@ -198,6 +200,21 @@ def test_vpn_toggle():
     check("VPN: автовыбор лучшего сервера через urltest",
           'id="vpnAuto"' in html and "function toggleVpnAuto" in html
           and '"type": "urltest"' in vpn_py and "auto_servers" in vpn_py)
+    check("VPN: пинг не запускается при включённом туннеле",
+          "VPN включён: проверка идёт через туннель" in vpn_py
+          and "!!data.running" in html
+          and "выключите его для проверки серверов" in html)
+    check("VPN: после старта проверяется интернет через туннель",
+          "def tunnel_online" in vpn_py and "wait_tunnel()" in vpn_py
+          and "VPN остановлен" in vpn_py)
+    check("VPN: в списке серверов видны транспорт и шифрование",
+          "protocol_meta" in vpn_py and "vpnServerMeta" in html)
+    check("VPN: лог sing-box виден в карточке «Логи»",
+          '"vpn": "/data/mypult/vpn/sing-box.log"' in logs_py
+          and '<option value="vpn">' in html)
+    check("VPN: автозапуск при загрузке не отключает VPN без проверки сети",
+          '{"start":1,"verify":0}' in init_sh
+          and "verify=True" in vpn_py and '"verify" in data' in vpn_py)
 
 
 def test_custom_select():
@@ -826,6 +843,10 @@ def test_network_watch():
     check("сеть: VPN перезапускается после восстановления Wi-Fi",
           "def restart_if_running" in vpn_py
           and "vpn.restart_if_running()" in daemon_py)
+    check("сеть: VPN-сторож выключает туннель без интернета",
+          "def vpn_health_check" in daemon_py
+          and "VPN_WATCH_FAILS" in daemon_py
+          and "VPN остановлен" in daemon_py)
 
 
 def test_update_controls():

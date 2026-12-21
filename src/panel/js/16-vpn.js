@@ -12,6 +12,14 @@
     return true;
   }
 
+  function vpnServerMeta(item) {
+    var parts = [];
+    if (item.type) parts.push(item.type);
+    if (item.transport && item.transport !== 'tcp') parts.push(item.transport);
+    if (item.security && item.security !== 'none') parts.push(item.security);
+    return parts.join(' · ');
+  }
+
   function renderVpn(data) {
     State.vpn = data;
     var status = data.running
@@ -36,8 +44,9 @@
     servers.forEach(function (server) {
       var option = document.createElement('option');
       option.value = String(server.index);
+      var meta = vpnServerMeta(server);
       option.textContent = (server.name || ('сервер ' + (server.index + 1))) +
-        ' · ' + (server.type || '');
+        (meta ? ' · ' + meta : '');
       el.vpnServer.appendChild(option);
     });
     el.vpnServer.disabled = !servers.length || !!data.auto;
@@ -54,7 +63,12 @@
     } else if (State.vpnPing) {
       renderVpnPing(State.vpnPing);
     }
-    if (el.btnVpnPing) el.btnVpnPing.disabled = !servers.length || State.vpnPingBusy;
+    if (el.btnVpnPing) {
+      el.btnVpnPing.disabled = !servers.length || State.vpnPingBusy || !!data.running;
+      el.btnVpnPing.title = data.running
+        ? 'Выключите VPN: при включённом туннеле проверка идёт через него'
+        : 'TCP-проверка доступности серверов';
+    }
   }
 
   function renderVpnPing(items) {
@@ -77,8 +91,9 @@
       row.className = 'vpn-ping-item ' + (item.ok ? 'ok' : 'bad');
       var name = document.createElement('span');
       name.className = 'vpn-ping-name';
+      var meta = vpnServerMeta(item);
       name.textContent = (item.name || 'сервер') +
-        (item.type ? ' · ' + item.type : '');
+        (meta ? ' · ' + meta : '');
       var result = document.createElement('b');
       result.className = 'vpn-ping-result';
       result.textContent = item.ok
@@ -96,6 +111,10 @@
   function pingVpn() {
     var button = el.btnVpnPing;
     if (!button || State.vpnPingBusy) return;
+    if (State.vpn && State.vpn.running) {
+      toast('VPN включён — выключите его для проверки серверов', 'warn');
+      return;
+    }
     var servers = (State.vpn && State.vpn.servers) || [];
     if (!servers.length) {
       toast('Сначала сохраните подписку', 'warn');
@@ -120,7 +139,7 @@
       toast('VPN: ' + err.message, 'bad');
     }).then(function () {
       State.vpnPingBusy = false;
-      button.disabled = false;
+      renderVpn(State.vpn || {});
       button.classList.remove('is-busy');
     });
   }
